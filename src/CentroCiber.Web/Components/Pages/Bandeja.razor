@@ -74,7 +74,7 @@
                             <tr><th>Advertencias</th><td>
                                 <span class="badge warn">ADR 0018 · modo relajado</span>
                                 <ul style="margin:6px 0 0 18px">
-                                    @foreach (var w in warnings)
+                                    @foreach (var w in warnings.Where(w => !(omitted.Count > 0 && w.StartsWith("Campos omitidos:", StringComparison.Ordinal))))
                                     {
                                         <li class="paso-warn">⚠ @w</li>
                                     }
@@ -265,6 +265,12 @@
         {
             var v = await Library.ValidateForStorageAsync(zip);
             manifest = v.Manifest;
+            if (r.ManifestJson is not null && v.HasWarnings)
+            {
+                // ADR 0018: los campos completados al recibir (packetId, fecha…) se muestran como se guardaron,
+                // no como los vuelve a generar esta validación.
+                manifest = System.Text.Json.JsonSerializer.Deserialize<Manifest>(r.ManifestJson, ProtocolJson.Options) ?? manifest;
+            }
             data = v.Data;
             var isPackage = manifest.PacketType == ProtocolConstants.PacketTypePackage;
             readable = isPackage && ReadableCodes.Contains(manifest.AlgorithmCode);

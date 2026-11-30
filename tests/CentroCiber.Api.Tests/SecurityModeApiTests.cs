@@ -193,6 +193,11 @@ public sealed class SecurityModeApiTests
             var row = (await f.Services.GetRequiredService<InboxService>().ListAsync()).First(x => x.SourceNode == "EQ05");
             row.ValidationResult.ShouldStartWith("⚠ Con advertencias");
             JsonSerializer.Deserialize<List<string>>(row.WarningsJson!)!.ShouldContain(w => w.Contains("sin firma"));
+
+            // Aceptarlo lo pasa a Consultas con el manifiesto completado al recibir.
+            var stored = await f.Services.GetRequiredService<InboxService>().AcceptAsync(row.Id);
+            stored.PacketId.ShouldBe(row.PacketId);
+            stored.SourceNode.ShouldBe("EQ05");
         }
     }
 
