@@ -5,12 +5,15 @@ Cómo comprobar que EQ08 se entiende con los nodos de los demás equipos, siguie
 - [Matriz de interoperabilidad](Matriz.md): qué combinaciones se probaron, cuándo y con qué resultado (§16.3).
 - [Lista de conformidad §16.2](Conformidad.md), con evidencia.
 - [Vectores públicos de EQ08](../../vectores/EQ08/README.md) (§16.1).
+- [Compatibilidad con RelayCryptoNode (EQ06)](RelayCryptoNode.md).
+- [Modos de seguridad para la demostración](Modos.md) (desde 1.2.0).
 
 ## 1. Antes de la prueba integrada
 
 1. **Intercambiar huellas** por un canal confiable (en persona o en el chat del grupo). La de EQ08 aparece en la barra de estado y en *Ajustes*.
 2. **Validar los vectores del otro equipo** (sección 3) antes de conectarse: así se separan los errores de formato de los de red.
 3. **Red**: mismo router o hotspot, firewall abierto (`scripts/firewall-*.{sh,ps1}`) y relojes con NTP.
+4. **Modo de seguridad**: para probar conformidad, usa **Estricto**. Para la demostración con equipos que no implementaron todo, usa **Demostración** ([Modos.md](Modos.md)).
 
 ## 2. Probar contra otro equipo
 
@@ -20,7 +23,8 @@ Cómo comprobar que EQ08 se entiende con los nodos de los demás equipos, siguie
 4. **EQ08 como proveedor**: el otro equipo pide `HASHSHA` o `HMACSHA256` a EQ08. Revisa *Ajustes → Bitácora* (`crypto.forward`, `crypto.inverse`).
 5. **Bandejas**: envía un paquete desde Consultas con **Reenviar a…**. El otro equipo debe verlo en su bandeja con «Firma OK» y poder aceptarlo. Haz lo mismo en sentido contrario y acepta en **Solicitudes**.
 6. **Rechazos** (§16.2): el otro equipo envía un zip con 4 archivos, uno con el hash alterado, uno con la firma alterada, uno con un timestamp viejo y otro repetido. EQ08 debe responder `E-ZIP-STRUCTURE`, `E-HASH`, `E-SIGNATURE`, `E-TIMESTAMP` y `E-DUPLICATE`.
-7. Anota cada combinación en la [matriz](Matriz.md), con fecha, resultado y código de error si lo hubo.
+7. Para pruebas rápidas usa **Enviar** (mandar un paquete a su bandeja) y **Bandeja** (ver y descifrar lo que te mandan). Si algo se rechaza, **Bandeja → Rechazos recientes** muestra el código y el detalle exactos.
+8. Anota cada combinación en la [matriz](Matriz.md), con fecha, resultado y código de error si lo hubo.
 
 Herramientas útiles:
 

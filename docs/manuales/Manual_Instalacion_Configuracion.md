@@ -16,21 +16,38 @@ Este manual explica cómo instalar el nodo EQ08 en **Windows** y en **Linux**, a
 
 ## 2. Obtener el programa
 
-### Opción A — versión publicada (recomendado para la demo)
+### Opción A — GitHub Release (recomendado para la demo)
 
-Descarga la última versión de la pestaña *Releases* del repositorio y comprueba la suma con `SHA256SUMS.txt`. Ambos paquetes son **autocontenidos**: no necesitan .NET instalado.
+Entra a la página de *Releases* del repositorio y abre la última versión (por ejemplo, **Atalaya EQ08 v1.1.0**). Las descargas son **autocontenidas**: no necesitan .NET instalado. Opcionalmente, verifica la descarga contra `SHA256SUMS.txt`.
 
-| Sistema | Archivo | Cómo iniciarlo | Carpeta de datos |
-| --- | --- | --- | --- |
-| Linux x86_64 | `CentroCiber-EQ08-<versión>-x86_64.AppImage` | `chmod +x` y ejecutarlo (terminal o doble clic) | `~/.local/share/centrociber-eq08` |
-| Windows x64 | `CentroCiber-EQ08-<versión>-win-x64.zip` | Descomprimir y doble clic en `Iniciar EQ08.cmd` | `data\` junto a `CentroCiber.Web.exe` |
+- Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing`
+- Windows: `Get-FileHash <archivo>`
 
-Los lanzadores piden la contraseña del certificado si `CC_PFX_PASSWORD` no está definida (sección 3), fijan la raíz de contenido y abren `http://localhost:5008/`. Con `CC_NO_BROWSER=1` no abren el navegador y con `CC_Node__DataPath` se cambia la carpeta de datos.
+**Windows**
 
-- **Linux sin terminal:** la contraseña se pide con zenity o kdialog y un diálogo permite detener el nodo; el registro queda en `<datos>/logs/eq08.log`. Sin FUSE: `./CentroCiber-EQ08-*.AppImage --appimage-extract-and-run`.
-- **Windows:** el ejecutable no está firmado; si SmartScreen avisa, usa «Más información» → «Ejecutar de todas formas». Cerrar la ventana detiene el nodo. También puede ejecutarse `CentroCiber.Web.exe` directamente desde su carpeta con `CC_PFX_PASSWORD` definida.
+1. Descarga `centrociber-eq08-win-x64-v1.1.0.zip` y descomprímelo en una carpeta propia, por ejemplo `C:\Atalaya`.
+2. Abre el firewall (sección 4).
+3. Ejecuta **`Iniciar-Atalaya.cmd`**. Pide la contraseña del certificado sin mostrarla, salvo que ya exista `CC_PFX_PASSWORD`, abre el navegador en `http://localhost:5008` y arranca el nodo. Los datos quedan en `data\`, junto al programa.
 
-Las versiones se generan con `scripts/package-release.sh` (dejan los archivos en `dist/`) y se publican solas al empujar una etiqueta `vX.Y.Z` (flujo `.github/workflows/release.yml`). Los artefactos de cada ejecución de la CI (*Actions*) siguen disponibles como carpeta sin lanzador.
+**Linux (AppImage)**
+
+1. Descarga `Atalaya-EQ08-v1.1.0-x86_64.AppImage`.
+2. Dale permiso de ejecución:
+
+   ```bash
+   chmod +x Atalaya-EQ08-v1.1.0-x86_64.AppImage
+   ```
+
+3. Ejecútala desde una terminal (pide la contraseña si no existe `CC_PFX_PASSWORD`):
+
+   ```bash
+   ./Atalaya-EQ08-v1.1.0-x86_64.AppImage
+   ```
+
+4. Los datos (BD, `identidad.pfx`, paquetes) se guardan en `~/.local/share/atalaya-eq08`, porque la AppImage es de solo lectura. Para usar otra carpeta, define `CC_Node__DataPath`.
+5. Si tu distribución no tiene FUSE 2 (error «dlopen(): error loading libfuse.so.2»), instala `libfuse2` (Ubuntu/Debian: `sudo apt install libfuse2t64` o `libfuse2`) o ejecútala con `--appimage-extract-and-run`.
+
+También se pueden descargar los artefactos de la última ejecución de la CI (pestaña *Actions*).
 
 ### Opción B — publicarlo tú
 
@@ -41,6 +58,8 @@ scripts/publish.sh            # Linux: genera publish/linux-x64 y publish/win-x6
 ```powershell
 .\scripts\publish.ps1         # Windows
 ```
+
+También se puede armar el AppImage y el zip de Windows como en la Release, con `scripts/build-appimage.sh` (lo usa la CI). El empaquetador de la v1.0.0, `scripts/package-release.sh` (deja `dist/CentroCiber-EQ08-<versión>-*` con los lanzadores `Iniciar EQ08.cmd`/`iniciar-eq08.ps1`), se conserva como alternativa.
 
 ### Opción C — ejecutar desde el código (desarrollo)
 
@@ -162,6 +181,24 @@ export CC_Node__AdvertisedIp=192.168.1.14     # forzar la IP anunciada si hay va
 export CC_Node__DataPath=/srv/atalaya/data    # otra carpeta de datos
 ```
 
+### Modo de seguridad (desde 1.2.0)
+
+En **Ajustes → Seguridad y compatibilidad** se elige qué acepta EQ08 de los demás equipos ([ADR 0018](../arquitectura/decisiones/0018-security-modes.md)). El cambio surte efecto al pulsar **Guardar**, sin reiniciar, y la barra de estado muestra el modo vigente.
+
+| Modo | Cuándo usarlo |
+| --- | --- |
+| **Estricto** | Evaluación de conformidad y pruebas contra nodos que cumplen el estándar |
+| **Tolerante** | El otro equipo omite campos o usa otros formatos, pero sí firma y calcula bien los hashes |
+| **Demostración** (por omisión) | Demostración con todos los equipos, incluidos los que no implementaron firma, certificado o sobres. Todo lo aceptado se marca con ⚠ |
+
+Para fijarlo desde la línea de comandos:
+
+```bash
+export CC_Node__SecurityMode=Strict     # Strict | Tolerant | Demo
+```
+
+En los modos relajados también se alargan los tiempos de espera y se reintentan los envíos que fallan (los valores se ven en Ajustes).
+
 ## 6. Confirmar a los demás nodos (TOFU)
 
 1. Entra a **Nodos**. Los nodos de la LAN aparecen solos por el anuncio UDP. Si no aparecen, usa **Buscar nodos** (escaneo de la /24 en los puertos 5001–5020) o **Alta manual** (IP y puerto, por ejemplo `192.168.1.21` y `5001`).
@@ -169,7 +206,7 @@ export CC_Node__DataPath=/srv/atalaya/data    # otra carpeta de datos
 3. **Compara la huella** con la que te dicte el otro equipo (la ven en su barra de estado o en *Ajustes*). Si coincide, pulsa **Confirmar huella**. Desde ese momento queda fijada.
 4. Si después un nodo presenta otra huella, aparece una **alerta roja** y el nodo no se usa hasta que pulses **Aceptar nueva huella**. Hazlo solo si el otro equipo confirma que regeneró su certificado.
 
-Solo los nodos **en línea y confirmados** se usan para delegar algoritmos y para reenviar paquetes.
+Solo los nodos **en línea y confirmados** se usan para delegar algoritmos y para reenviar paquetes. En los modos Tolerante y Demostración también se intenta con los que aparecen fuera de línea. En Demostración, un nodo que no publica certificado se puede confirmar con **Confirmar sin huella ⚠**, aunque solo para algoritmos sin secretos.
 
 ## 7. HTTPS
 
@@ -187,11 +224,15 @@ Solo los nodos **en línea y confirmados** se usan para delegar algoritmos y par
 | `Failed to bind to address ... 5008: address already in use` | Otro proceso usa el puerto (otra instancia) | Ciérralo; en Linux `ss -ltnp \| grep 5008`; en Windows `netstat -ano \| findstr 5008` y `taskkill /PID <pid>` |
 | Los nodos no aparecen en **Nodos** | La red bloquea broadcast o aísla clientes, o el firewall bloquea UDP 5099 | Abre el firewall (sección 4), marca la red como Privada, usa **Buscar nodos** o **Alta manual**; de preferencia usa un router o hotspot propio |
 | Aparecen, pero queda «Sin respuesta de status/certificate» | Firewall de la otra máquina, o IP anunciada incorrecta (varias interfaces, VPN) | Abre TCP 5000+n en la otra máquina; fija `CC_Node__AdvertisedIp` |
-| `E-TIMESTAMP` al recibir o delegar | Relojes desfasados más de 10 min | Activa la hora automática (NTP) en ambas máquinas y compara `serverTimeUtc` en `/api/status` |
+| `E-TIMESTAMP` al recibir o delegar | Relojes desfasados más de 10 min | Activa la hora automática (NTP) en ambas máquinas y compara `serverTimeUtc` en `/api/status`. Para la demo, el modo Tolerante admite ±24 h y Demostración no limita |
+| Otro equipo no firma, no manda certificado o no cifra los secretos | No implementó esas protecciones del estándar | Cambia a **Demostración** en Ajustes (sección 5, «Modo de seguridad») y revisa las advertencias ⚠ en la Bandeja |
+| Un nodo responde lento o con `503` a ratos | Red saturada o nodo ocupado | En los modos relajados EQ08 reintenta y espera más; en Estricto, vuelve a intentar a mano |
 | `E-CERT-UNTRUSTED` | El otro nodo regeneró su certificado | Verifica con su equipo y acepta la nueva huella en **Nodos** |
 | Algoritmo «no disponible» en Operar | El dueño no está en el directorio, está fuera de línea o su huella no está confirmada | Sigue el motivo que muestra la pantalla |
 | `E-PARAMS` con HMAC | Clave de menos de 32 bytes o no Base64 | Usa **Generar clave** |
 | La interfaz responde 403 | Entraste desde una IP que no es privada | Usa la IP de la LAN; para pruebas, `CC_Node__UiLanOnly=false` |
+| Otro equipo dice que EQ08 rechaza su paquete (`E-MANIFEST`, `E-SIGNATURE`…) | Diferencias de interpretación del estándar | Abre **Bandeja → Rechazos recientes**: muestra la ruta, la IP, el nodo, el código y el detalle exactos para compartir con ese equipo |
+| `E-PARAMS: No se pudo descifrar` al descifrar AESGCM/CHACHA20 reenviado | El paquete se reenvió con un `packetId` nuevo y se perdió el AAD | Reenvíalo desde EQ08 (conserva el `packetId`, ADR 0015) o pide el paquete original |
 | La interfaz se ve sin estilos | Se ejecutó desde `bin/` de una versión anterior | Usa el binario publicado o actualiza a la versión actual |
 
 ## 9. Dos nodos en una sola máquina (demo o pruebas)

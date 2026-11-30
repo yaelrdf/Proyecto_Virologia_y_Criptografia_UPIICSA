@@ -1,3 +1,4 @@
+@inject NodeContext Node
 @* Directorio de nodos (§6.4) con TOFU y alerta de cambio de huella (§6.3). *@
 @foreach (var n in Items.Where(n => n.TrustState == TrustStates.ThumbprintChanged))
 {
@@ -32,10 +33,18 @@
                         @if (!n.IsSelf)
                         {
                             <div class="row">
-                                @if (n.TrustState is TrustStates.Pending or TrustStates.ThumbprintChanged)
+                                @if ((n.TrustState == TrustStates.Invalid || n.ObservedThumbprintSha256 is null) && n.TrustState != TrustStates.Pinned)
+                                {
+                                    @if (Node.Mode.IsDemo())
+                                    {
+                                        <button class="btn chico" title="Modo Demostración: confirmar por IP aunque no se pudo verificar el certificado" @onclick="() => OnConfirm.InvokeAsync(n)">Confirmar sin huella ⚠</button>
+                                    }
+                                }
+                                else if (n.TrustState is TrustStates.Pending or TrustStates.ThumbprintChanged)
                                 {
                                     <button class="btn chico" @onclick="() => OnConfirm.InvokeAsync(n)">@(n.TrustState == TrustStates.ThumbprintChanged ? "Aceptar nueva huella" : "Confirmar huella")</button>
                                 }
+
                                 <button class="btn secundario chico" @onclick="() => OnVerify.InvokeAsync(n)">Verificar</button>
                                 <button class="btn peligro chico" @onclick="() => OnRemove.InvokeAsync(n)">Quitar</button>
                             </div>

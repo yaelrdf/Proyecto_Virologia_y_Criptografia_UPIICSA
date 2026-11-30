@@ -9,6 +9,7 @@ public enum NodeEventKind
     ThumbprintChanged,
     NodeStatusChanged,
     PackageStored,
+    SecurityModeChanged,
 }
 
 /// <summary>Evento que la interfaz muestra como notificación (sin secretos).</summary>

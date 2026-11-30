@@ -21,17 +21,16 @@ public sealed class InboxService(
     public const string FolderInbox = "bandeja";
 
     /// <summary>Recibe un zip de otro nodo; si pasa §13.1 queda <c>Pendiente</c>.</summary>
-    public async Task<ReceiveResponse> ReceiveAsync(byte[] zip, string? remoteIp, CancellationToken ct)
+    public async Task<ReceiveResponse> ReceiveAsync(byte[] zip, string? remoteIp, CancellationToken ct, string? headerNode = null)
     {
         if (!(await settings.GetAsync(ct)).AcceptingPackages)
         {
             throw new ProtocolException(ErrorCodes.Busy, "Este nodo no está aceptando paquetes en este momento.");
         }
 
-        var report = await validator.ValidateWithReportAsync(zip, PackageValidationOptions.Inbox, ct);
+        var report = await validator.ValidateWithReportAsync(zip, PackageValidationOptions.Inbox with { HeaderNode = headerNode }, ct);
         if (report.Error is { } error)
         {
-            await audit.LogAsync("inbox.rejected", null, error.Code, error.Message, ct);
             await RecordInvalidAsync(zip, remoteIp, error, ct);
             throw error;
         }
@@ -40,9 +39,10 @@ public sealed class InboxService(
         var m = package.Manifest;
         var path = await node.Store.SaveAsync(FolderInbox, m.PacketId, zip, ct);
         var now = node.Clock.GetUtcNow();
+        InboxRequestEntity row;
         await using (var db = await dbf.CreateDbContextAsync(ct))
         {
-            db.Requests.Add(new InboxRequestEntity
+            row = new InboxRequestEntity
             {
                 PacketId = m.PacketId,
                 SourceNode = m.SourceNode,
@@ -50,16 +50,30 @@ public sealed class InboxService(
                 FileName = PackageNaming.FileName(m),
                 AlgorithmCode = m.AlgorithmCode,
                 OperationName = m.OperationName,
-                ValidationResult = package.SenderPinned ? ValidationLabels.SignatureOk : ValidationLabels.Unconfirmed,
+                ValidationResult = package.HasWarnings ? $"{ValidationLabels.WithWarnings} ({package.Warnings!.Count})"
+                    : package.SenderPinned ? ValidationLabels.SignatureOk : ValidationLabels.Unconfirmed,
                 Status = RequestStates.Pending,
                 StoragePath = path,
                 ManifestJson = JsonSerializer.Serialize(m, ProtocolJson.Options),
+                WarningsJson = package.HasWarnings ? JsonSerializer.Serialize(package.Warnings) : null,
                 ReceivedUtc = now.UtcDateTime,
-            });
+            };
+            db.Requests.Add(row);
             await db.SaveChangesAsync(ct);
         }
 
         await audit.LogAsync("inbox.received", m.SourceNode, null, $"{m.AlgorithmCode} {m.PacketId}", ct);
+        if (package.HasWarnings)
+        {
+            await audit.LogAsync(AuditService.EventApiWarning, m.SourceNode, null,
+                $"Bandeja ({node.Mode.DisplayName()}): {package.Warnings!.Count} advertencias. " + string.Join(" | ", package.Warnings.Take(5)), ct);
+        }
+
+        if ((await settings.GetAsync(ct)).AutoAcceptInbox)
+        {
+            // Panel de pruebas: la respuesta 202 sigue diciendo "Pendiente" (§10.5); la aceptación es local.
+            await AcceptAsync(row.Id, ct);
+        }
         hub.Publish(new Notifications.NodeEvent(Notifications.NodeEventKind.InboxReceived,
             $"Nueva solicitud de {m.SourceNode}: {m.AlgorithmCode} ({m.OperationName})", now, m.SourceNode));
         return new ReceiveResponse(m.PacketId, RequestStates.Pending, Identifiers.FormatTimestamp(now));
@@ -69,6 +83,28 @@ public sealed class InboxService(
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         return await db.Requests.AsNoTracking().OrderByDescending(r => r.ReceivedUtc).ToListAsync(ct);
+    }
+
+    public async Task<InboxRequestEntity?> GetAsync(int id, CancellationToken ct = default)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        return await db.Requests.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, ct);
+    }
+
+    /// <summary>Zip de una solicitud: pendiente (bandeja) o aceptada (Consultas); nulo si no hay.</summary>
+    public async Task<byte[]?> ReadZipAsync(InboxRequestEntity r, CancellationToken ct = default)
+    {
+        if (r.StoragePath is not null)
+        {
+            return await node.Store.ReadAsync(r.StoragePath, ct);
+        }
+
+        if (r.PackageId is { } id && await library.GetAsync(id, ct) is { StoragePath: not null } p)
+        {
+            return await library.ReadZipAsync(p, ct);
+        }
+
+        return null;
     }
 
     /// <summary>Aceptar: inserta en Consultas con origen <c>Recibido</c>.</summary>
@@ -133,9 +169,16 @@ public sealed class InboxService(
         try
         {
             using var archive = ZipSafety.Open(zip);
-            m = PackageValidator.ParseManifest(ZipSafety.ReadAll(archive.GetEntry(ProtocolConstants.EntryManifest)!));
+            var entry = archive.GetEntry(ProtocolConstants.EntryManifest);
+            if (entry is null)
+            {
+                return;
+            }
+
+            m = PackageValidator.ParseManifest(ZipSafety.ReadAll(entry),
+                new ManifestContext(node.Mode, null, null, node.Clock.GetUtcNow())).Manifest;
         }
-        catch (ProtocolException)
+        catch (Exception ex) when (ex is ProtocolException or InvalidDataException or ArgumentException)
         {
             return;
         }

@@ -15,6 +15,7 @@ public static class ApplicationServices
     {
         services.AddSingleton(context);
         services.AddSingleton(context.Clock);
+        services.AddSingleton<Crypto.Protocol.ISecurityModeSource>(context.Security);
         services.AddSingleton<NotificationHub>();
         services.AddSingleton<ILocalAlgorithm, HashShaAlgorithm>();
         services.AddSingleton<ILocalAlgorithm, HmacSha256Algorithm>();
@@ -33,7 +34,8 @@ public static class ApplicationServices
         services.AddSingleton<OperationsService>();
         services.AddSingleton<ProfileCatalog>();
         services.AddSingleton<Infrastructure.Http.NodeHttpClientFactory>();
-        services.AddSingleton(sp => new Discovery.SubnetScanner(sp.GetRequiredService<Infrastructure.Http.NodeHttpClientFactory>().CreatePlain()));
+        services.AddSingleton(sp => new Discovery.SubnetScanner(sp.GetRequiredService<Infrastructure.Http.NodeHttpClientFactory>().CreatePlain(),
+            context.Security));
         services.AddSingleton<DiscoveryPeer>();
         services.AddSingleton<Discovery.IBeaconPeer>(sp => sp.GetRequiredService<DiscoveryPeer>());
         var d = context.Options.Discovery;

@@ -71,6 +71,8 @@ public static class SeedData
             EnabledVariants = "SHA-256,SHA-512,HMAC-SHA256",
             HttpsEnabled = true,
             AcceptingPackages = true,
+            AutoAcceptInbox = false,
+            SecurityMode = (int)Crypto.Protocol.SecurityMode.Demo,
             MaxPayloadBytes = ProtocolConstants.MaxBodyBytes,
             PfxFileName = "identidad.pfx",
         });

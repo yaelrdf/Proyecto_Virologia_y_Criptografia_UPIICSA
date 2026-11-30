@@ -71,6 +71,9 @@ public static class ProtocolConstants
     public const string HeaderNode = "X-CC-Node";
     public const string HeaderProtocol = "X-CC-Protocol";
     public const string HeaderRequestId = "X-CC-Request-Id";
+
+    /// <summary>Extensión de EQ08 (ADR 0018): número de advertencias de un modo relajado.</summary>
+    public const string HeaderWarnings = "X-CC-Warnings";
     public const string ProblemContentType = "application/problem+json";
     public const string PemContentType = "application/x-pem-file";
     public const string ZipContentType = "application/zip";

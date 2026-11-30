@@ -74,11 +74,12 @@ Todas las fechas se guardan como `DateTime` en **UTC**. Los textos son `TEXT` en
 | `SourceNode`, `SourceIp` | TEXT | ✔ | Remitente e IP de origen |
 | `FileName` | TEXT | ✔ | Nombre según §9.2 (calculado del manifiesto) |
 | `AlgorithmCode`, `OperationName` | TEXT | ✔ | Algoritmo y operación |
-| `ValidationResult` | TEXT | ✔ | `Firma OK`, `Inválida` o `Remitente no confirmado` |
+| `ValidationResult` | TEXT | ✔ | `Firma OK`, `Inválida`, `Remitente no confirmado` o `⚠ Con advertencias (N)` |
 | `Status` | TEXT | ✔ | `Pendiente`, `Aceptada` o `Rechazada` |
 | `ErrorCode` | TEXT | | Código `E-...` si se rechazó por validación |
 | `StoragePath` | TEXT | | Zip mientras está pendiente |
-| `ManifestJson` | TEXT | | Manifiesto |
+| `ManifestJson` | TEXT | | Manifiesto (en los modos relajados, con los campos completados al recibir) |
+| `WarningsJson` | TEXT | | Arreglo JSON con las advertencias de la validación relajada (ADR 0018); nulo si no hubo |
 | `PackageId` | INTEGER | | Registro de Consultas tras aceptar |
 | `IsSample` | INTEGER (bool) | ✔ | Registro de la semilla |
 | `ReceivedUtc`, `DecidedUtc` | TEXT (fecha) | ✔ / | Recepción y decisión |
@@ -114,6 +115,8 @@ Todas las fechas se guardan como `DateTime` en **UTC**. Los textos son `TEXT` en
 | `EnabledVariants` | TEXT | ✔ | `SHA-256,SHA-512,HMAC-SHA256` |
 | `HttpsEnabled` | INTEGER (bool) | ✔ | Ofrecer HTTPS (requiere reinicio) |
 | `AcceptingPackages` | INTEGER (bool) | ✔ | Si es falso, la bandeja responde `E-BUSY` |
+| `AutoAcceptInbox` | INTEGER (bool) | ✔ | Panel de pruebas: aceptar automáticamente los paquetes válidos (por omisión 0) |
+| `SecurityMode` | INTEGER | ✔ | Modo de seguridad (ADR 0018): `0` Estricto, `1` Tolerante, `2` Demostración (por omisión) |
 | `MaxPayloadBytes` | INTEGER | ✔ | 52 428 800 |
 | `PfxFileName` | TEXT | ✔ | Nombre del PFX (la contraseña nunca se guarda) |
 
@@ -123,7 +126,7 @@ Todas las fechas se guardan como `DateTime` en **UTC**. Los textos son `TEXT` en
 | --- | --- | :---: | --- |
 | `Id` | INTEGER PK | ✔ | Autoincremento |
 | `TimestampUtc` | TEXT (fecha, índice) | ✔ | Momento del evento |
-| `Event` | TEXT | ✔ | `inbox.received`, `inbox.rejected`, `crypto.forward`, `delegate.inverse`, `outbox.sent`, `identity.regenerated`, … |
+| `Event` | TEXT | ✔ | `inbox.received`, `api.rejected`, `crypto.forward`, `delegate.inverse`, `delegate.error`, `outbox.sent`, `identity.regenerated`, … |
 | `NodeId` | TEXT | | Nodo involucrado |
 | `Code` | TEXT | | Código `E-...` |
 | `Detail` | TEXT (≤ 500) | | Algoritmo e identificadores; **nunca** claves ni contenido |

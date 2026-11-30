@@ -169,31 +169,60 @@ public sealed class NodeDirectory(
         string? pem = null;
         string? thumbprint = null;
         string? profile = null;
+        var mode = node.Mode;
+        var relaxed = mode.IsRelaxed();
+        var notes = new List<string>();
         try
         {
             using var http = httpFactory.CreatePlain();
-            http.Timeout = TimeSpan.FromSeconds(5);
+            http.Timeout = node.Timeouts.VerifyTimeout;
             var baseUri = new Uri($"http://{current.Ip}:{current.HttpPort}");
-            status = JsonSerializer.Deserialize<StatusResponse>(await http.GetStringAsync(new Uri(baseUri, "/api/status"), ct))
-                ?? throw new InvalidOperationException("status vacío");
-            pem = await http.GetStringAsync(new Uri(baseUri, "/api/certificate"), ct);
+            var statusJson = await http.GetStringAsync(new Uri(baseUri, "/api/status"), ct);
+            status = relaxed
+                ? LooseContracts.Status(statusJson, nodeId, current.HttpPort) ?? throw new InvalidOperationException("status ilegible")
+                : JsonSerializer.Deserialize<StatusResponse>(statusJson) ?? throw new InvalidOperationException("status vacío");
             if (status.NodeId != nodeId)
             {
                 throw new ProtocolException(ErrorCodes.Cert, $"El nodo en {current.Ip}:{current.HttpPort} es {status.NodeId}, no {nodeId}.");
             }
 
-            using var cert = CertificateTools.LoadAndValidate(pem, nodeId, node.Clock.GetUtcNow());
-            thumbprint = CertificateTools.Thumbprint(cert);
-            if (thumbprint != status.CertificateThumbprintSha256 || (announcedThumbprint is not null && thumbprint != announcedThumbprint))
+            try
             {
-                throw new ProtocolException(ErrorCodes.CertThumbprint, "La huella del certificado no coincide con la anunciada.");
+                pem = await http.GetStringAsync(new Uri(baseUri, "/api/certificate"), ct);
+            }
+            catch (Exception ex) when (relaxed && ex is HttpRequestException or TaskCanceledException)
+            {
+                pem = null;
+                notes.Add("No publica /api/certificate.");
+            }
+
+            using var cert = relaxed
+                ? CertificateTools.Load(pem, nodeId, node.Clock.GetUtcNow(), mode, notes)
+                : CertificateTools.LoadAndValidate(pem, nodeId, node.Clock.GetUtcNow());
+            thumbprint = cert is null ? null : CertificateTools.Thumbprint(cert);
+            if (!relaxed)
+            {
+                if (thumbprint != status.CertificateThumbprintSha256 || (announcedThumbprint is not null && thumbprint != announcedThumbprint))
+                {
+                    throw new ProtocolException(ErrorCodes.CertThumbprint, "La huella del certificado no coincide con la anunciada.");
+                }
+            }
+            else if (thumbprint is not null && new[] { status.CertificateThumbprintSha256, Hex.NormalizeThumbprint(announcedThumbprint) }
+                .Any(a => !string.IsNullOrEmpty(a) && a != thumbprint))
+            {
+                if (!mode.IsDemo())
+                {
+                    throw new ProtocolException(ErrorCodes.CertThumbprint, "La huella del certificado no coincide con la anunciada.");
+                }
+
+                notes.Add("La huella anunciada no coincide con la del certificado.");
             }
 
             try
             {
                 profile = await http.GetStringAsync(new Uri(baseUri, "/api/algorithms"), ct);
             }
-            catch (HttpRequestException)
+            catch (Exception ex) when (ex is HttpRequestException || (relaxed && ex is TaskCanceledException))
             {
                 profile = null;
             }
@@ -216,22 +245,30 @@ public sealed class NodeDirectory(
             var entity = await db.Nodes.FirstAsync(n => n.NodeId == nodeId, ct);
             if (error is not null)
             {
-                entity.TrustState = entity.PinnedThumbprintSha256 is null ? TrustStates.Invalid : entity.TrustState;
+                var confirmedWithoutCertificate = entity.PinnedThumbprintSha256 is null && entity.TrustState == TrustStates.Pinned && mode.IsDemo();
+                entity.TrustState = entity.PinnedThumbprintSha256 is null && !confirmedWithoutCertificate ? TrustStates.Invalid : entity.TrustState;
                 entity.LastError = error;
             }
             else
             {
                 entity.CertificatePem = pem;
                 entity.ObservedThumbprintSha256 = thumbprint;
-                entity.Algorithms = string.Join(',', status!.Algorithms.Select(a => a.AlgorithmCode));
-                entity.HttpPort = status.HttpPort;
+                if (status!.Algorithms.Count > 0 || !relaxed)
+                {
+                    entity.Algorithms = string.Join(',', status.Algorithms.Select(a => a.AlgorithmCode));
+                }
+
+                // En los modos relajados se conserva el puerto en el que sí respondió si el status reporta otro.
+                entity.HttpPort = relaxed ? current.HttpPort : status.HttpPort;
                 entity.HttpsPort = status.HttpsPort;
                 entity.ProfileJson = profile ?? entity.ProfileJson;
                 entity.Status = ProtocolConstants.StatusOnline;
                 entity.LastSeenUtc = node.Clock.GetUtcNow().UtcDateTime;
-                entity.LastError = null;
+                entity.LastError = notes.Count == 0 ? null : $"⚠ {mode.DisplayName()}: " + string.Join(" ", notes);
                 var previous = entity.TrustState;
-                entity.TrustState = entity.PinnedThumbprintSha256 is null ? TrustStates.Pending
+                var confirmedWithoutCertificate = thumbprint is null && entity.PinnedThumbprintSha256 is null && previous == TrustStates.Pinned;
+                entity.TrustState = confirmedWithoutCertificate ? TrustStates.Pinned
+                    : entity.PinnedThumbprintSha256 is null ? TrustStates.Pending
                     : entity.PinnedThumbprintSha256 == thumbprint ? TrustStates.Pinned
                     : TrustStates.ThumbprintChanged;
                 if (entity.TrustState == TrustStates.ThumbprintChanged && previous != TrustStates.ThumbprintChanged)
@@ -252,6 +289,25 @@ public sealed class NodeDirectory(
         }
     }
 
+    /// <summary>ADR 0018: recuerda el puerto HTTP alterno en el que sí respondió un nodo.</summary>
+    public async Task UpdateHttpPortAsync(string nodeId, int httpPort, CancellationToken ct)
+    {
+        await writeGate.WaitAsync(ct);
+        try
+        {
+            await using var db = await dbf.CreateDbContextAsync(ct);
+            if (await db.Nodes.FirstOrDefaultAsync(n => n.NodeId == nodeId, ct) is { IsSelf: false } entity)
+            {
+                entity.HttpPort = httpPort;
+                await db.SaveChangesAsync(ct);
+            }
+        }
+        finally
+        {
+            writeGate.Release();
+        }
+    }
+
     /// <summary>Alta manual (IP + puerto), §6.3 #1. Debe existir siempre.</summary>
     public async Task<NodeEntity> AddManualAsync(string ip, int port, CancellationToken ct = default)
     {
@@ -261,12 +317,19 @@ public sealed class NodeDirectory(
         }
 
         using var http = httpFactory.CreatePlain();
-        http.Timeout = TimeSpan.FromSeconds(5);
+        http.Timeout = node.Timeouts.VerifyTimeout;
+        var relaxed = node.Mode.IsRelaxed();
         StatusResponse status;
         try
         {
-            status = JsonSerializer.Deserialize<StatusResponse>(await http.GetStringAsync(new Uri($"http://{ip}:{port}/api/status"), ct))
-                ?? throw new InvalidOperationException("Respuesta vacía.");
+            var json = await http.GetStringAsync(new Uri($"http://{ip}:{port}/api/status"), ct);
+            status = (relaxed ? LooseContracts.Status(json, null, port) : JsonSerializer.Deserialize<StatusResponse>(json))
+                ?? throw new InvalidOperationException("Respuesta vacía o sin nodeId.");
+            if (relaxed && status.HttpPort != port)
+            {
+                // ADR 0018: se usa el puerto que sí respondió.
+                status = status with { HttpPort = port };
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
@@ -297,7 +360,19 @@ public sealed class NodeDirectory(
             ?? throw new InvalidOperationException("Nodo no encontrado.");
         if (entity.ObservedThumbprintSha256 is null || entity.TrustState == TrustStates.Invalid)
         {
-            throw new InvalidOperationException("El nodo no tiene una huella verificada que confirmar.");
+            if (!node.Mode.IsDemo())
+            {
+                throw new InvalidOperationException("El nodo no tiene una huella verificada que confirmar.");
+            }
+
+            // ADR 0018, Demostración: confirmar por IP un nodo sin certificado o con verificación fallida.
+            entity.PinnedThumbprintSha256 = entity.ObservedThumbprintSha256;
+            entity.TrustState = TrustStates.Pinned;
+            entity.LastError = entity.ObservedThumbprintSha256 is null
+                ? "⚠ Confirmado sin huella (Demostración): no se puede verificar su identidad."
+                : "⚠ Confirmado con verificación fallida (Demostración).";
+            await db.SaveChangesAsync(ct);
+            return entity;
         }
 
         entity.PinnedThumbprintSha256 = entity.ObservedThumbprintSha256;
@@ -317,7 +392,8 @@ public sealed class NodeDirectory(
     /// <summary>§6.1: <c>offline</c> si no hay anuncio ni respuesta en 90 s.</summary>
     public async Task<int> MarkStaleOfflineAsync(CancellationToken ct = default)
     {
-        var limit = (node.Clock.GetUtcNow() - ProtocolConstants.OfflineAfter).UtcDateTime;
+        var offlineAfter = node.Timeouts.OfflineAfter;
+        var limit = (node.Clock.GetUtcNow() - offlineAfter).UtcDateTime;
         await using var db = await dbf.CreateDbContextAsync(ct);
         var stale = await db.Nodes.Where(n => !n.IsSelf && n.Status == ProtocolConstants.StatusOnline
             && (n.LastSeenUtc == null || n.LastSeenUtc < limit)).ToListAsync(ct);
@@ -325,7 +401,7 @@ public sealed class NodeDirectory(
         {
             n.Status = ProtocolConstants.StatusOffline;
             hub.Publish(new Notifications.NodeEvent(Notifications.NodeEventKind.NodeStatusChanged,
-                $"{n.NodeId} está fuera de línea (90 s sin señal).", node.Clock.GetUtcNow(), n.NodeId));
+                $"{n.NodeId} está fuera de línea ({offlineAfter.TotalSeconds:0} s sin señal).", node.Clock.GetUtcNow(), n.NodeId));
         }
 
         await db.SaveChangesAsync(ct);
@@ -336,10 +412,12 @@ public sealed class NodeDirectory(
     public async Task ProbeQuietNodesAsync(TimeSpan quietFor, CancellationToken ct = default)
     {
         var limit = (node.Clock.GetUtcNow() - quietFor).UtcDateTime;
-        var quiet = (await ListAsync(ct)).Where(n => !n.IsSelf && n.Status == ProtocolConstants.StatusOnline
+        // ADR 0018: en los modos relajados también se sondean los nodos fuera de línea, para recuperarlos.
+        var relaxed = node.Mode.IsRelaxed();
+        var quiet = (await ListAsync(ct)).Where(n => !n.IsSelf && (n.Status == ProtocolConstants.StatusOnline || relaxed)
             && (n.LastSeenUtc is null || n.LastSeenUtc < limit)).ToList();
         using var http = httpFactory.CreatePlain();
-        http.Timeout = TimeSpan.FromSeconds(2);
+        http.Timeout = relaxed ? node.Timeouts.VerifyTimeout : TimeSpan.FromSeconds(2);
         foreach (var n in quiet)
         {
             try
@@ -368,7 +446,18 @@ public sealed class NodeDirectory(
         var hits = await scanner.ScanAsync(targets, d.ScanPortFrom, d.ScanPortTo, ct);
         foreach (var hit in hits.Where(h => h.NodeId != node.NodeId))
         {
-            var status = JsonSerializer.Deserialize<StatusResponse>(hit.StatusJson);
+            StatusResponse? status;
+            try
+            {
+                status = node.Mode.IsRelaxed()
+                    ? LooseContracts.Status(hit.StatusJson, hit.NodeId, hit.Port)
+                    : JsonSerializer.Deserialize<StatusResponse>(hit.StatusJson);
+            }
+            catch (JsonException)
+            {
+                status = null;
+            }
+
             if (status is null)
             {
                 continue;

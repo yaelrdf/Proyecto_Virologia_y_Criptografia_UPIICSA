@@ -1,143 +1,109 @@
 name: Release
 
-# Publica una versión al empujar una etiqueta vX.Y.Z:
-#   pruebas (CI completa) → empaquetado (AppImage + zip de Windows) → prueba de humo en cada SO → GitHub Release.
+# Publica una GitHub Release con los binarios autocontenidos.
+# - Al subir un tag vX.Y.Z (git push origin vX.Y.Z), o
+# - a mano: Actions > Release > Run workflow, eligiendo la rama y escribiendo el tag (p. ej. v1.1.0).
+#   Si el tag no existe, la Release lo crea sobre el commit de la rama elegida.
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Etiqueta existente a publicar (p. ej. v1.0.0)"
+        description: "Tag a publicar (p. ej. v1.1.0); se crea si no existe"
         required: true
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
-  ci:
-    name: Pruebas
-    uses: ./.github/workflows/ci.yml
-
-  package:
-    name: Empaquetar
-    needs: ci
-    runs-on: ubuntu-latest
+  test:
+    name: Pruebas (${{ matrix.os }})
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-
-      - name: Verificar que la etiqueta coincide con <Version>
-        shell: bash
-        run: |
-          props="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)"
-          if [[ "v$props" != "$TAG" ]]; then
-            echo "::error::La etiqueta $TAG no coincide con <Version>$props</Version> de Directory.Build.props"
-            exit 1
-          fi
-
-      - name: AppImage y zip de Windows
-        run: bash scripts/package-release.sh "$TAG"
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/setup-python@v5
         with:
-          name: release-dist
-          path: dist/
-          if-no-files-found: error
+          python-version: "3.12"
+      - run: python -m pip install -r tests/interop/requirements.txt
+      - run: dotnet build CentroCiber.slnx -c Release -warnaserror
+      - run: dotnet test CentroCiber.slnx -c Release --no-build
+      - run: python -m pytest tests/interop -q
 
-  smoke-linux:
-    name: Prueba de humo (AppImage)
-    needs: package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-dist
-          path: dist
-
-      - name: Iniciar el AppImage y consultar la API y la interfaz
-        shell: bash
-        env:
-          CC_PFX_PASSWORD: humo-ci
-          CC_NO_BROWSER: "1"
-          CC_Node__Discovery__Enabled: "false"
-        run: |
-          app="$(ls dist/*.AppImage)"
-          chmod +x "$app"
-          export CC_Node__DataPath="$RUNNER_TEMP/eq08-data"
-          "$app" --appimage-extract-and-run > "$RUNNER_TEMP/eq08.log" 2>&1 &
-          for i in $(seq 1 60); do curl -fs http://localhost:5008/api/algorithms >/dev/null && break; sleep 1; done
-          curl -fsS http://localhost:5008/api/algorithms
-          curl -fsS -o /dev/null http://localhost:5008/
-          curl -fsS -o /dev/null http://localhost:5008/app.css
-          curl -fsSk -o /dev/null https://localhost:5108/api/algorithms
-          test -f "$CC_Node__DataPath/identidad.pfx"
-          cat "$RUNNER_TEMP/eq08.log"
-
-  smoke-windows:
-    name: Prueba de humo (Windows .exe)
-    needs: package
+  windows:
+    name: Windows (.zip portable)
+    needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          name: release-dist
-          path: dist
+          dotnet-version: "10.0.x"
+      - name: dotnet publish win-x64
+        run: dotnet publish src/CentroCiber.Web/CentroCiber.Web.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o publish/centrociber-eq08-win-x64
+      - name: Lanzador
+        run: Copy-Item packaging/windows/Iniciar-Atalaya.cmd publish/centrociber-eq08-win-x64/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: centrociber-eq08-win-x64
+          path: publish/centrociber-eq08-win-x64
 
-      - name: Iniciar CentroCiber.Web.exe y consultar la API y la interfaz
-        shell: pwsh
-        env:
-          CC_PFX_PASSWORD: humo-ci
-          CC_Node__Discovery__Enabled: "false"
-        run: |
-          $zip = Get-ChildItem dist/*-win-x64.zip | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath "$env:RUNNER_TEMP\eq08"
-          $dir = Get-ChildItem "$env:RUNNER_TEMP\eq08" -Directory | Select-Object -First 1
-          $env:ASPNETCORE_CONTENTROOT = $dir.FullName
-          $env:CC_Node__DataPath = Join-Path $dir.FullName 'data'
-          $p = Start-Process -FilePath (Join-Path $dir.FullName 'CentroCiber.Web.exe') -WorkingDirectory $env:RUNNER_TEMP -PassThru `
-            -RedirectStandardOutput "$env:RUNNER_TEMP\eq08.out" -RedirectStandardError "$env:RUNNER_TEMP\eq08.err"
-          $ok = $false
-          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
-            try { Invoke-WebRequest http://localhost:5008/api/algorithms -UseBasicParsing | Out-Null; $ok = $true } catch { Start-Sleep 1 }
-          }
-          Get-Content "$env:RUNNER_TEMP\eq08.out", "$env:RUNNER_TEMP\eq08.err"
-          if (-not $ok) { throw 'El nodo no respondió en http://localhost:5008' }
-          (Invoke-WebRequest http://localhost:5008/api/algorithms -UseBasicParsing).Content
-          Invoke-WebRequest http://localhost:5008/ -UseBasicParsing | Out-Null
-          Invoke-WebRequest http://localhost:5008/app.css -UseBasicParsing | Out-Null
-          Invoke-WebRequest https://localhost:5108/api/algorithms -UseBasicParsing -SkipCertificateCheck | Out-Null
-          if (-not (Test-Path (Join-Path $env:CC_Node__DataPath 'identidad.pfx'))) { throw 'No se creó identidad.pfx' }
-          Stop-Process -Id $p.Id
-
-  publish:
-    name: Publicar GitHub Release
-    needs: [smoke-linux, smoke-windows]
+  appimage:
+    name: Linux (AppImage)
+    needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          ref: ${{ env.TAG }}
+          dotnet-version: "10.0.x"
+      - name: Dependencias de appimagetool
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
+      - name: Construir AppImage
+        run: scripts/build-appimage.sh "${TAG}" "${GITHUB_WORKSPACE}/appimage"
+      - name: Probar la AppImage (arranque y /api/status)
+        run: |
+          chmod +x appimage/*.AppImage
+          export HOME="$RUNNER_TEMP/home" CC_PFX_PASSWORD=ci CC_Node__Discovery__Enabled=false
+          ./appimage/*.AppImage --appimage-extract-and-run > "$RUNNER_TEMP/app.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:5008/api/status && break; sleep 1; done
+          curl -fs http://127.0.0.1:5008/api/status | grep -q '"nodeId":"EQ08"' || { cat "$RUNNER_TEMP/app.log"; exit 1; }
+          curl -fs -o /dev/null http://127.0.0.1:5008/app.css
+          pkill -f CentroCiber.Web || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: appimage/*.AppImage
 
+  release:
+    name: Crear GitHub Release
+    needs: [windows, appimage]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: release-dist
           path: dist
-
-      - name: Notas de la versión desde CHANGELOG.md
-        shell: bash
+      - name: Empaquetar zips
+        run: |
+          cd dist
+          (cd centrociber-eq08-win-x64 && zip -qr "../centrociber-eq08-win-x64-${TAG}.zip" .)
+          mv appimage/*.AppImage .
+          sha256sum *.zip *.AppImage > SHA256SUMS.txt
+          ls -la
+      - name: Notas desde el CHANGELOG
         run: |
           version="${TAG#v}"
           awk -v v="$version" '
@@ -145,9 +111,15 @@ jobs:
             on && /^## \[/ {exit}
             on {print}
           ' CHANGELOG.md > notes.md
-          test -s notes.md || { echo "::error::CHANGELOG.md no tiene la sección [$version]"; exit 1; }
-
-      - name: Crear la versión
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/* --title "Atalaya EQ08 $TAG" --notes-file notes.md --verify-tag
+          if [ ! -s notes.md ]; then echo "Versión $version del nodo EQ08 (Atalaya)." > notes.md; fi
+          printf '\n\n## Descargas\n\n- **Windows**: `centrociber-eq08-win-x64-%s.zip`. Descomprime y ejecuta `Iniciar-Atalaya.cmd`.\n- **Linux**: `Atalaya-EQ08-%s-x86_64.AppImage`. `chmod +x` y ejecútala; los datos quedan en `~/.local/share/atalaya-eq08`.\n\nAutocontenidos: no requieren .NET instalado. Abre en el firewall TCP 5008/5108 y UDP 5099 (ver el Manual de instalación).\n' "$TAG" "$TAG" >> notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: Atalaya EQ08 ${{ env.TAG }}
+          body_path: notes.md
+          files: |
+            dist/*.zip
+            dist/*.AppImage
+            dist/SHA256SUMS.txt

@@ -17,6 +17,7 @@ public class NodeFactory : WebApplicationFactory<Program>
             ["Node:EnableUi"] = "false",
             ["Node:Discovery:Enabled"] = "false",
             ["PFX_PASSWORD"] = "prueba-local",
+            ["Node:SecurityMode"] = "Strict",
         };
         foreach (var kv in extra ?? [])
         {

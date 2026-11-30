@@ -38,7 +38,9 @@ public sealed class LocalAlgorithmProvider(
             throw new ProtocolException(ErrorCodes.Params, $"{algorithm.Code} no acepta payloadMode multipart.");
         }
 
-        var output = algorithm.Forward(new ForwardInput(request.Payload, request.Options, request.Secrets));
+        var options = InputNormalizer.Normalize(algorithm.Code, request.Options, InputNormalizer.Kind.Options, request.Mode, request.Warnings);
+        var secrets = InputNormalizer.Normalize(algorithm.Code, request.Secrets, InputNormalizer.Kind.Secrets, request.Mode, request.Warnings);
+        var output = algorithm.Forward(new ForwardInput(request.Payload, options, secrets, request.Mode, request.Warnings));
         await EnsureVariantEnabledAsync(output.AlgorithmName, ct);
         var built = PackageBuilder.Build(new PackageContent
         {
@@ -69,18 +71,34 @@ public sealed class LocalAlgorithmProvider(
         var m = package.Manifest;
         if (!string.Equals(m.AlgorithmCode, request.AlgorithmCode, StringComparison.Ordinal))
         {
-            throw new ProtocolException(ErrorCodes.Request, "El algoritmo del paquete no coincide con el de la petición.");
+            if (!request.Mode.IsDemo() || !byCode.ContainsKey(request.AlgorithmCode))
+            {
+                throw new ProtocolException(ErrorCodes.Request, "El algoritmo del paquete no coincide con el de la petición.");
+            }
+
+            request.Warnings?.Add($"El paquete dice {m.AlgorithmCode} y la petición {request.AlgorithmCode}; se usó {request.AlgorithmCode}.");
+            m = m with { AlgorithmCode = request.AlgorithmCode };
         }
 
         var algorithm = Get(m.AlgorithmCode);
-        var output = algorithm.Inverse(new InverseInput(package.Data, m.PublicParameters, request.Options, request.Secrets));
+        var publicParameters = InputNormalizer.Normalize(algorithm.Code, m.PublicParameters, InputNormalizer.Kind.PublicParameters, request.Mode, request.Warnings);
+        var options = InputNormalizer.Normalize(algorithm.Code, request.Options, InputNormalizer.Kind.Options, request.Mode, request.Warnings);
+        var secrets = InputNormalizer.Normalize(algorithm.Code, request.Secrets, InputNormalizer.Kind.Secrets, request.Mode, request.Warnings);
+        var output = algorithm.Inverse(new InverseInput(package.Data, publicParameters, options, secrets, request.Mode, request.Warnings));
         await EnsureVariantEnabledAsync(output.AlgorithmName, ct);
 
         var me = node.Identity;
         var recipientCert = request.RecipientCertificate ?? me.Certificate;
         var recipientNode = request.RecipientNode ?? me.NodeId;
         var packetId = Identifiers.NewUuid();
-        var sealedResult = EnvelopeCrypto.Seal(output.Original, recipientCert, recipientNode, packetId, includeCiphertext: false);
+        var plaintext = request.PlaintextResult && request.Mode.IsDemo();
+        var sealedResult = plaintext ? null : EnvelopeCrypto.Seal(output.Original, recipientCert, recipientNode, packetId, includeCiphertext: false);
+        var detail = output.Detail ?? string.Empty;
+        if (plaintext)
+        {
+            detail += " (resultado sin cifrar: el solicitante no envió certificado; modo Demostración)";
+            request.Warnings?.Add("El resultado se devolvió sin cifrar porque no hay certificado del solicitante.");
+        }
         var built = PackageBuilder.Build(new PackageContent
         {
             PacketType = ProtocolConstants.PacketTypeResult,
@@ -93,15 +111,15 @@ public sealed class LocalAlgorithmProvider(
             OriginalFileName = m.OriginalFileName,
             OriginalSizeBytes = output.Original.LongLength,
             ContentType = m.ContentType,
-            Data = sealedResult.Ciphertext,
+            Data = sealedResult?.Ciphertext ?? output.Original,
             KeyRef = m.KeyRef,
-            Verification = output.Valid is { } valid ? new Verification { Valid = valid, Detail = output.Detail ?? string.Empty } : null,
-            ResultEnvelope = sealedResult.Envelope,
+            Verification = output.Valid is { } valid ? new Verification { Valid = valid, Detail = detail.Trim() } : null,
+            ResultEnvelope = sealedResult?.Envelope,
         }, me, node.SourceIp, node.Clock);
 
         var forSelf = string.Equals(recipientNode, me.NodeId, StringComparison.Ordinal);
         var original = forSelf ? output.Original : null;
-        if (!forSelf)
+        if (!forSelf && !plaintext)
         {
             CryptographicOperations.ZeroMemory(output.Original);
         }

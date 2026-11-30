@@ -74,13 +74,20 @@ public sealed class PackageLibrary(
             : await node.Store.ReadAsync(entity.StoragePath, ct);
 
     /// <summary>Abre el <c>resultEnvelope</c> de un <c>result</c> dirigido a este nodo y devuelve el original.</summary>
-    public async Task<byte[]> OpenResultAsync(byte[] resultZip, CancellationToken ct = default)
+    public async Task<byte[]> OpenResultAsync(byte[] resultZip, CancellationToken ct = default) =>
+        (await OpenResultWithWarningsAsync(resultZip, ct)).Original;
+
+    /// <summary>Como <see cref="OpenResultAsync"/>, e informa lo aceptado por el modo relajado (ADR 0018).</summary>
+    public async Task<(byte[] Original, IReadOnlyList<string> Warnings)> OpenResultWithWarningsAsync(byte[] resultZip, CancellationToken ct = default)
     {
         var validated = await validator.ValidateAsync(resultZip,
             PackageValidationOptions.ForInverse with { ExpectedPacketType = ProtocolConstants.PacketTypeResult }, ct);
-        var envelope = validated.Manifest.ResultEnvelope
-            ?? throw new ProtocolException(ErrorCodes.Manifest, "El resultado no trae resultEnvelope.");
-        return EnvelopeCrypto.OpenDetached(envelope, validated.Data, node.Identity, validated.Manifest.PacketId);
+        var warnings = new List<string>(validated.Warnings ?? []);
+
+        // ADR 0017: §8.3 más las variantes observadas (sobre en resultado.enc, etiqueta pegada, otro AAD).
+        var original = ResultEnvelopeOpener.Open(validated.Manifest.ResultEnvelope, validated.Data, node.Identity,
+            [validated.Manifest.PacketId, validated.RawPacketId, validated.Manifest.RequestId], node.Mode, warnings);
+        return (original, warnings);
     }
 
     /// <summary>Valida un paquete antes de guardarlo (sin ventana de tiempo ni anti-repetición).</summary>

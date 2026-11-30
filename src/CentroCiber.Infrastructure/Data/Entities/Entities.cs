@@ -165,6 +165,7 @@ public static class ValidationLabels
     public const string SignatureOk = "Firma OK";
     public const string Invalid = "Inválida";
     public const string Unconfirmed = "Remitente no confirmado";
+    public const string WithWarnings = "⚠ Con advertencias";
 }
 
 /// <summary>Bandeja de Solicitudes (tabla <c>Requests</c>).</summary>
@@ -193,6 +194,9 @@ public class InboxRequestEntity
     public string? StoragePath { get; set; }
 
     public string? ManifestJson { get; set; }
+
+    /// <summary>Advertencias de la validación relajada (ADR 0018), JSON con un arreglo de textos.</summary>
+    public string? WarningsJson { get; set; }
 
     public int? PackageId { get; set; }
 
@@ -262,6 +266,12 @@ public class SettingsEntity
     public bool HttpsEnabled { get; set; }
 
     public bool AcceptingPackages { get; set; }
+
+    /// <summary>Panel de pruebas: aceptar automáticamente los paquetes válidos de la bandeja.</summary>
+    public bool AutoAcceptInbox { get; set; }
+
+    /// <summary>Modo de seguridad (ADR 0018): 0 Estricto, 1 Tolerante, 2 Demostración.</summary>
+    public int SecurityMode { get; set; }
 
     public long MaxPayloadBytes { get; set; }
 

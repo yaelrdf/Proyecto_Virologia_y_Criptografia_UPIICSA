@@ -46,6 +46,12 @@ public sealed class NodeOptions
 
     public DiscoveryOptions Discovery { get; set; } = new();
 
+    /// <summary>
+    /// Si se define (<c>CC_Node__SecurityMode=Strict|Tolerant|Demo</c>), fija el modo de seguridad al arrancar y lo
+    /// guarda en Ajustes (ADR 0018). Vacío = el modo guardado en la base de datos.
+    /// </summary>
+    public SecurityMode? SecurityMode { get; set; }
+
     public string NodeId => ProtocolConstants.NodeIdFor(TeamNumber);
 
     public int EffectiveHttpPort => HttpPort > 0 ? HttpPort : ProtocolConstants.HttpPortFor(TeamNumber);

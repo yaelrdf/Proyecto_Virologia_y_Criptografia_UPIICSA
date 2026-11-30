@@ -206,8 +206,8 @@ public sealed class PackageTests
     }
 
     [Theory] // Estándar §13.1 #5: campos faltantes o con formato inválido
-    [InlineData("remove", "keyRef")]
-    [InlineData("remove", "requestId")]
+    [InlineData("remove", "packetId")]
+    [InlineData("remove", "publicParametersSha256")]
     [InlineData("set", "packetId")]
     [InlineData("set", "sourceNode")]
     [InlineData("set", "timestampUtc")]
@@ -398,5 +398,129 @@ public sealed class PackageTests
     {
         var zip = ZipTools.EditManifest(HashPackage().Zip, m => m["extensionFutura"] = "x");
         (await Validator.ValidateAsync(zip, PackageValidationOptions.Inbox, default)).ShouldNotBeNull();
+    }
+
+    [Fact] // ADR 0014: otro nodo omite los campos anulables (caso real de EQ01: sin requestId ni parts)
+    public async Task Missing_nullable_fields_are_treated_as_null()
+    {
+        var zip = ZipTools.EditManifest(HashPackage().Zip, m =>
+        {
+            m.Remove("requestId");
+            m.Remove("parts");
+            m.Remove("keyRef");
+            m.Remove("verification");
+            m.Remove("resultEnvelope");
+        }, eq08);
+        var ok = await Validator.ValidateAsync(zip, PackageValidationOptions.Inbox, default);
+        ok.Manifest.RequestId.ShouldBeNull();
+        ok.Manifest.Parts.ShouldBeNull();
+        ok.Manifest.KeyRef.ShouldBeNull();
+    }
+
+    [Fact] // ADR 0014: un result sin verification es válido como paquete
+    public async Task Result_without_optional_fields_is_accepted()
+    {
+        var r = PackageBuilder.Build(new PackageContent
+        {
+            PacketType = "result",
+            AlgorithmCode = "HASHSHA",
+            AlgorithmName = "SHA-256",
+            Operation = "inverse",
+            PayloadMode = "file",
+            OriginalFileName = "a.txt",
+            OriginalSizeBytes = 4,
+            Data = "test"u8.ToArray(),
+        }, eq08, "127.0.0.1:5008", clock);
+        var zip = ZipTools.EditManifest(r.Zip, m =>
+        {
+            m.Remove("verification");
+            m.Remove("resultEnvelope");
+            m.Remove("requestId");
+        }, eq08);
+        (await Validator.ValidateAsync(zip, PackageValidationOptions.Inbox, default)).Manifest.Verification.ShouldBeNull();
+    }
+
+    [Fact] // §9.4: multipart sin parts sigue siendo E-MANIFEST aunque parts sea anulable
+    public async Task Multipart_without_parts_is_rejected()
+    {
+        var (inner, parts) = Multipart.Build([[1, 2]], Now);
+        var p = PackageBuilder.Build(new PackageContent
+        {
+            PacketType = "package",
+            AlgorithmCode = "LAGRANGESHAMIR",
+            AlgorithmName = "Shamir",
+            Operation = "forward",
+            PayloadMode = "multipart",
+            OriginalFileName = "s.bin",
+            OriginalSizeBytes = 2,
+            Data = inner,
+            Parts = parts,
+        }, eq08, "127.0.0.1:5008", clock);
+        var zip = ZipTools.EditManifest(p.Zip, m => m.Remove("parts"), eq08);
+        (await ErrorOf(zip)).ShouldBe(ErrorCodes.Manifest);
+    }
+
+    [Fact] // ADR 0015: AESGCM/CHACHA20 usan AAD = packetId; al reenviar se conserva
+    public async Task Forwarding_aad_bound_algorithm_keeps_packet_id()
+    {
+        var aes = PackageBuilder.Build(new PackageContent
+        {
+            PacketType = "package",
+            AlgorithmCode = "AESGCM",
+            AlgorithmName = "AES-256-GCM",
+            Operation = "forward",
+            PayloadMode = "text",
+            OriginalFileName = "m.txt",
+            OriginalSizeBytes = 3,
+            Data = [1, 2, 3],
+            PublicParameters = new Dictionary<string, string> { ["keySizeBits"] = "256", ["nonceBase64"] = "AAAAAAAAAAAAAAAA", ["tagBase64"] = "AAAAAAAAAAAAAAAAAAAAAA==" },
+        }, eq01, "127.0.0.1:5001", clock);
+        var original = await Validator.ValidateAsync(aes.Zip, PackageValidationOptions.Inbox, default);
+        var fwd = PackageForwarder.Forward(original, eq08, "127.0.0.1:5008", clock);
+        fwd.Manifest.PacketId.ShouldBe(aes.Manifest.PacketId);
+        fwd.Manifest.SourceNode.ShouldBe("EQ08");
+        fwd.Manifest.ProducerNode.ShouldBe("EQ01");
+        (await new PackageValidator(clock, new MemoryReplayGuard(), trust).ValidateAsync(fwd.Zip, PackageValidationOptions.Inbox, default))
+            .Manifest.CertificateThumbprintSha256.ShouldBe(eq08.Thumbprint);
+    }
+
+    [Fact] // ADR 0016: campos informativos omitidos (no firmados) se completan y se reportan
+    public async Task Missing_informational_fields_are_defaulted_and_reported()
+    {
+        var p = HashPackage();
+        var zip = ZipTools.EditManifest(p.Zip, m =>
+        {
+            foreach (var f in PackageValidator.InformationalFields.Where(f => f != "publicParameters"))
+            {
+                m.Remove(f);
+            }
+
+            m.Remove("requestId");
+        });
+        var ok = await Validator.ValidateAsync(zip, PackageValidationOptions.Inbox, default);
+        ok.Manifest.SourceTeam.ShouldBe(8);
+        ok.Manifest.AlgorithmId.ShouldBe(15);
+        ok.Manifest.OperationName.ShouldBe("calcular hash");
+        ok.Manifest.EncryptedSizeBytes.ShouldBe(ok.Data.LongLength);
+        ok.OmittedFields!.ShouldContain("sourceIp");
+        ok.OmittedFields!.ShouldContain("encryptedSizeBytes");
+        ok.OmittedFields!.ShouldContain("requestId");
+    }
+
+    [Fact] // ADR 0016: sin publicParameters se usa {} y el hash firmado debe seguir coincidiendo
+    public async Task Missing_public_parameters_still_checked_against_signed_hash()
+    {
+        var zip = ZipTools.EditManifest(HashPackage().Zip, m => m.Remove("publicParameters"));
+        (await ErrorOf(zip)).ShouldBe(ErrorCodes.ParamsHash);
+    }
+
+    [Theory] // ADR 0016: los campos de la cadena de firma siguen siendo obligatorios
+    [InlineData("producerNode")]
+    [InlineData("encryptedSha256")]
+    [InlineData("manifestSignatureBase64")]
+    public async Task Signed_fields_remain_required(string field)
+    {
+        var zip = ZipTools.EditManifest(HashPackage().Zip, m => m.Remove(field));
+        (await ErrorOf(zip)).ShouldBe(ErrorCodes.Manifest);
     }
 }

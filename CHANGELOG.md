@@ -4,18 +4,86 @@ Todos los cambios relevantes del nodo EQ08 se documentan aquí. El formato sigue
 
 ## [Sin publicar]
 
-## [1.0.0] - 2026-11-27
+## [1.2.0] — 2026-11-30
 
-Primera versión publicada. Artefactos: `CentroCiber-EQ08-1.0.0-x86_64.AppImage` (Linux), `CentroCiber-EQ08-1.0.0-win-x64.zip` (Windows, con `CentroCiber.Web.exe`) y `SHA256SUMS.txt`.
+### Modos de seguridad para la demostración con todos los equipos
 
-### Distribución
+Detalle en el [ADR 0018](docs/arquitectura/decisiones/0018-security-modes.md) y en [`docs/interoperabilidad/Modos.md`](docs/interoperabilidad/Modos.md).
 
 #### Agregado
 
-- AppImage para Linux x86_64 (`packaging/linux/AppRun`): guarda los datos en `~/.local/share/centrociber-eq08`, pide la contraseña del certificado (terminal, zenity o kdialog) si falta `CC_PFX_PASSWORD` y abre la interfaz en el navegador.
-- Zip portátil para Windows x64 con `Iniciar EQ08.cmd` / `iniciar-eq08.ps1`: pide la contraseña sin eco, guarda los datos en `data\` junto al ejecutable y abre el navegador.
-- Icono de la aplicación en `CentroCiber.Web.exe` y en el AppImage.
-- `scripts/package-release.sh` (appimagetool 1.9.1 fijado por SHA-256) y flujo `.github/workflows/release.yml`: al empujar una etiqueta `vX.Y.Z` corre la CI, empaqueta, hace una prueba de humo del AppImage (Ubuntu) y del `.exe` (Windows) y publica la versión en GitHub.
+- **Ajustes → Seguridad y compatibilidad** con tres modos: **Estricto**, **Tolerante** y **Demostración** (el modo por omisión).
+  - Se cambia sin reiniciar o con `CC_Node__SecurityMode`.
+  - La barra de estado muestra el modo vigente.
+- **Recepción relajada** (§13.1 y §13.2):
+  - acepta huella, certificado, firma, ids o fecha vacíos u omitidos;
+  - normaliza formatos alternos: mayúsculas, `snake_case`, Base64, otras fechas, «Equipo 5» → `EQ05`;
+  - acepta sobres no estándar: OAEP-SHA1, sin AAD, etiqueta pegada.
+  - **Solo en Demostración:** firmas, hashes o huellas incorrectos, duplicados, secretos en claro y resultados sin cifrar, todo como advertencia.
+- **Advertencias visibles:**
+  - en la Bandeja y Solicitudes, la etiqueta «⚠ Con advertencias (N)» y el detalle;
+  - en Operar y Consultas, la lista de advertencias;
+  - en la bitácora, el evento `api.warning`;
+  - en la respuesta de la API, el encabezado `X-CC-Warnings`.
+- **Conectividad en los modos relajados:**
+  - tiempos extendidos (tope síncrono, espera de trabajos, HTTP, verificación, escaneo, fuera de línea y retención);
+  - reintentos con espera (1 s, 3 s y 7 s, o `Retry-After`);
+  - respaldo de HTTPS a HTTP y al puerto `5000+n`;
+  - sondeo de nodos fuera de línea;
+  - lectura tolerante de `/api/status`, `202`, `/api/jobs` y anuncios UDP.
+- **Demostración:** se puede confirmar por IP un nodo sin certificado. EQ08 nunca le envía secretos.
+- **`MockNode`:** `--no-cert`, `--no-signature`, `--lowercase-hashes`, `--bad-timestamp`, `--empty-thumbprint`, `--oaep-sha1`, `--plain-result`, `--fail-first N` y `--slow-ms X`.
+- **Migración `AddSecurityModes`:** columnas `Settings.SecurityMode` y `Requests.WarningsJson`.
+
+#### Corregido
+
+- Un campo vacío o nulo en un sobre, certificado, firma o manifiesto ya no produce un `500 E-INTERNAL`: responde con su código `E-*`, **en todos los modos**.
+- El nombre de archivo de un paquete con el hash vacío o un código con caracteres raros ya no provoca un error.
+
+#### Seguridad
+
+- Los límites de tamaño, zip-bomb y zip cifrado, la lectura del zip en memoria y los nombres de archivo locales (UUID) **no se relajan en ningún modo**.
+- Lo que EQ08 envía sigue cumpliendo el estándar al pie de la letra.
+
+## [1.1.0] — 2026-11-27
+
+### Compatibilidad con RelayCryptoNode (EQ06)
+
+Se revisó [RelayCryptoNode](https://github.com/Vidruck/RelayCryptoNode) solo como referencia (licencia propietaria; no se copió código). El detalle está en [`docs/interoperabilidad/RelayCryptoNode.md`](docs/interoperabilidad/RelayCryptoNode.md).
+
+#### Agregado
+
+- `GET /api/status` publica `supportedProtocolVersions` (`["2.0"]`) y `nodeVersion`; la barra de estado muestra la versión.
+- Los perfiles ajenos pueden traer `notes`, y la interfaz las muestra.
+- **Enviar** pide la imagen portadora (`cover`) cuando el perfil del dueño la exige (`LSBSTEGO`). La **Bandeja** previsualiza `datos.enc` cuando es una imagen.
+- `MockNode`: opciones `--omit-nulls`, `--envelope-in-data` y `--append-tag` para imitar las variantes observadas en EQ01.
+- Workflow `release.yml`: al subir un tag `vX.Y.Z`, o al ejecutarlo a mano, prueba en Ubuntu y Windows y crea la GitHub Release con las notas del CHANGELOG y `SHA256SUMS.txt`.
+- Descargas de la Release:
+  - **Windows**: `.zip` portable con el lanzador `Iniciar-Atalaya.cmd`, que pide la contraseña sin mostrarla y abre el navegador.
+  - **Linux**: **AppImage** (`scripts/build-appimage.sh`), que guarda los datos en `~/.local/share/atalaya-eq08`. La CI la prueba antes de publicar.
+
+#### Cambiado
+
+- Al recibir, solo los campos de la cadena de firma son obligatorios; los informativos omitidos se completan y se informan en la Bandeja (ADR 0016).
+- Los resultados se abren aunque traigan el sobre `CC-ENV-1` dentro de `resultado.enc`, la etiqueta GCM pegada o un AAD alternativo (`requestId`, `packetId` de origen) (ADR 0017).
+
+### Panel de pruebas y tolerancia
+
+#### Agregado
+
+- Página **Enviar a otro equipo**: crea un paquete (local o delegado) y lo envía a la bandeja de un nodo confirmado, o envía un .zip existente. Muestra el historial de envíos y errores.
+- Página **Bandeja**: lista de paquetes recibidos con visor, vista previa segura de texto e imagen (detectada por bytes; nunca HTML ni SVG), botón **Descifrar** (`inverse` local o delegado) y apertura de resultados dirigidos a este nodo.
+- Aceptación automática opcional de paquetes válidos (Bandeja y Ajustes; columna `Settings.AutoAcceptInbox`).
+- Diagnóstico: todo rechazo de la API (`api.rejected`) y cada error al enviar o delegar queda en la bitácora, y se muestra en «Rechazos recientes».
+
+#### Corregido
+
+- Los paquetes de nodos que omiten campos anulables (`requestId`, `parts`, `keyRef`, `verification`, `resultEnvelope`) ya no se rechazan con `E-MANIFEST` (ADR 0014). Era el caso real de EQ01.
+- Al reenviar paquetes AESGCM/CHACHA20 se conserva el `packetId` (su AAD), para que el dueño pueda descifrarlos (ADR 0015).
+
+## [1.0.0] — 2026-11-26
+
+La Release `v1.0.0` se empaquetó con `scripts/package-release.sh` (artefactos `CentroCiber-EQ08-1.0.0-x86_64.AppImage` y `CentroCiber-EQ08-1.0.0-win-x64.zip`, con los lanzadores de `packaging/windows/` y `packaging/LEEME.txt`). Desde la 1.1.0 las Releases las arma `.github/workflows/release.yml` con `scripts/build-appimage.sh`. El script anterior se conserva como alternativa.
 
 ### Fase 9 — Conformidad, vectores y documentación
 
@@ -119,3 +187,6 @@ Primera versión publicada. Artefactos: `CentroCiber-EQ08-1.0.0-x86_64.AppImage`
 #### Cambiado
 
 - `.gitignore` ampliado para PFX, bases de datos, datos, secretos y `.env`.
+
+[Sin publicar]: https://github.com/yaelrdf/Proyecto_Virologia_y_Criptografia_UPIICSA/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/yaelrdf/Proyecto_Virologia_y_Criptografia_UPIICSA/releases/tag/v1.1.0

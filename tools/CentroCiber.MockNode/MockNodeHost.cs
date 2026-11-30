@@ -30,6 +30,44 @@ public sealed record MockNodeOptions
 
     /// <summary>Responder siempre 202 + jobId (para probar la consulta de trabajos).</summary>
     public bool AlwaysAsync { get; init; }
+
+    /// <summary>Variante observada en la red (EQ01): omitir del manifiesto los campos nulos (ADR 0014/0016).</summary>
+    public bool OmitNullFields { get; init; }
+
+    /// <summary>Variante observada (EQ01): el sobre CC-ENV-1 completo va dentro de resultado.enc (ADR 0017).</summary>
+    public bool EnvelopeInData { get; init; }
+
+    /// <summary>Variante observada: etiqueta GCM pegada al final del cifrado, sin tagBase64 (ADR 0017).</summary>
+    public bool AppendTag { get; init; }
+
+    // ADR 0018: equipos que no implementaron todas las protecciones.
+
+    /// <summary>Sin certificado: <c>/api/certificate</c> responde 404 y los paquetes no traen certificado, huella ni firma.</summary>
+    public bool NoCertificate { get; init; }
+
+    /// <summary>Paquetes con la firma del manifiesto vacía.</summary>
+    public bool NoSignature { get; init; }
+
+    /// <summary>Huella en minúsculas y <c>encryptedSha256</c> en MAYÚSCULAS (re-firmado así).</summary>
+    public bool LowercaseHashes { get; init; }
+
+    /// <summary><c>timestampUtc</c> 2 h atrasado (re-firmado así).</summary>
+    public bool BadTimestamp { get; init; }
+
+    /// <summary><c>certificateThumbprintSha256</c> vacío en <c>/api/status</c>.</summary>
+    public bool EmptyThumbprint { get; init; }
+
+    /// <summary>Resultado de <c>inverse</c> con la clave envuelta con RSA-OAEP-SHA1.</summary>
+    public bool OaepSha1 { get; init; }
+
+    /// <summary>Resultado de <c>inverse</c> sin cifrar (sin <c>resultEnvelope</c>).</summary>
+    public bool PlainResult { get; init; }
+
+    /// <summary>Las primeras N peticiones <c>/api/crypto/*</c> responden 503 <c>E-BUSY</c>.</summary>
+    public int FailFirst { get; init; }
+
+    /// <summary>Retraso artificial (ms) antes de responder <c>/api/crypto/*</c>.</summary>
+    public int SlowMs { get; init; }
 }
 
 /// <summary>
@@ -92,10 +130,12 @@ public sealed class MockNodeHost : IAsyncDisposable
             HttpPort = Port,
             HttpsPort = null,
             Algorithms = [new StatusAlgorithm(1, AlgorithmCatalog.AesGcm)],
-            CertificateThumbprintSha256 = Identity.Thumbprint,
+            CertificateThumbprintSha256 = options.EmptyThumbprint || options.NoCertificate ? string.Empty : Identity.Thumbprint,
             ServerTimeUtc = Identifiers.FormatTimestamp(DateTimeOffset.UtcNow),
         }));
-        web.MapGet("/api/certificate", () => Results.Text(Identity.CertificatePem, ProtocolConstants.PemContentType));
+        web.MapGet("/api/certificate", () => options.NoCertificate
+            ? Results.NotFound()
+            : Results.Text(Identity.CertificatePem, ProtocolConstants.PemContentType));
         web.MapGet("/api/algorithms", () => Results.Json(new AlgorithmsResponse(NodeId,
         [
             new AlgorithmProfile
@@ -125,8 +165,22 @@ public sealed class MockNodeHost : IAsyncDisposable
                 : Problem(ErrorCodes.JobNotFound, "jobId desconocido."));
     }
 
+    private int cryptoCalls;
+
+    public int CryptoCalls => cryptoCalls;
+
     private async Task<IResult> HandleCryptoAsync(string operation, HttpRequest http)
     {
+        if (Interlocked.Increment(ref cryptoCalls) <= options.FailFirst)
+        {
+            return Problem(ErrorCodes.Busy, "Ocupado (simulado).");
+        }
+
+        if (options.SlowMs > 0)
+        {
+            await Task.Delay(options.SlowMs);
+        }
+
         try
         {
             var form = await http.ReadFormAsync();
@@ -181,6 +235,13 @@ public sealed class MockNodeHost : IAsyncDisposable
             }
 
             CryptographicOperations.ZeroMemory(key);
+            if (options.OmitNullFields)
+            {
+                built = OmitNulls(built);
+            }
+
+            built = Sloppify(built);
+
             if (options.AlwaysAsync)
             {
                 var jobId = Identifiers.NewUuid();
@@ -236,7 +297,12 @@ public sealed class MockNodeHost : IAsyncDisposable
     private async Task<BuiltPackage> DecryptAsync(CryptoRequest request, byte[] zip, byte[] key, System.Security.Cryptography.X509Certificates.X509Certificate2 requesterCert)
     {
         var validator = new PackageValidator(TimeProvider.System, new MemoryReplay(), new NoTrust());
-        var package = await validator.ValidateAsync(zip, PackageValidationOptions.ForInverse, CancellationToken.None);
+        // Un nodo «descuidado» también es tolerante con sus propios paquetes (ADR 0018).
+        var sloppy = options.NoCertificate || options.NoSignature || options.LowercaseHashes || options.BadTimestamp;
+        var package = await validator.ValidateAsync(zip, PackageValidationOptions.ForInverse with
+        {
+            Mode = sloppy ? SecurityMode.Demo : SecurityMode.Strict,
+        }, CancellationToken.None);
         var m = package.Manifest;
         if (m.AlgorithmCode != AlgorithmCatalog.AesGcm)
         {
@@ -244,19 +310,72 @@ public sealed class MockNodeHost : IAsyncDisposable
         }
 
         var plaintext = new byte[package.Data.Length];
+        // §4.2: AAD = packetId. Herramienta de pruebas tolerante: también acepta "aadPacketId" en publicParameters.
+        var aadCandidates = new List<string> { m.PacketId };
+        if (m.PublicParameters.TryGetValue("aadPacketId", out var aadOverride) && aadOverride != m.PacketId)
+        {
+            aadCandidates.Add(aadOverride);
+        }
+
+        byte[] nonce;
+        byte[] tag;
         try
         {
-            using var aes = new AesGcm(key, 16);
-            aes.Decrypt(Convert.FromBase64String(m.PublicParameters["nonceBase64"]), package.Data,
-                Convert.FromBase64String(m.PublicParameters["tagBase64"]), plaintext, Encoding.UTF8.GetBytes(m.PacketId));
+            nonce = Convert.FromBase64String(m.PublicParameters["nonceBase64"]);
+            tag = Convert.FromBase64String(m.PublicParameters["tagBase64"]);
         }
-        catch (Exception ex) when (ex is CryptographicException or KeyNotFoundException or FormatException)
+        catch (Exception ex) when (ex is KeyNotFoundException or FormatException)
         {
-            throw new ProtocolException(ErrorCodes.Params, "No se pudo descifrar: clave o parámetros incorrectos.", ex);
+            throw new ProtocolException(ErrorCodes.Params, "Faltan nonceBase64/tagBase64 válidos.", ex);
+        }
+
+        var opened = false;
+        foreach (var aad in aadCandidates)
+        {
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Decrypt(nonce, package.Data, tag, plaintext, Encoding.UTF8.GetBytes(aad));
+                opened = true;
+                break;
+            }
+            catch (CryptographicException)
+            {
+                // Probar el siguiente AAD candidato.
+            }
+        }
+
+        if (!opened)
+        {
+            throw new ProtocolException(ErrorCodes.Params,
+                $"No se pudo descifrar: clave incorrecta o el AAD (packetId {m.PacketId}) no es el del cifrado; " +
+                "si el paquete se reenvió con un packetId nuevo, el AAD original se perdió (ADR 0015).");
         }
 
         var packetId = Identifiers.NewUuid();
-        var sealedResult = EnvelopeCrypto.Seal(plaintext, requesterCert, request.RequesterNode, packetId, includeCiphertext: false);
+        var sealedResult = options.OaepSha1
+            ? SealWithOaepSha1(plaintext, requesterCert, request.RequesterNode, packetId)
+            : EnvelopeCrypto.Seal(plaintext, requesterCert, request.RequesterNode, packetId, includeCiphertext: false);
+        var resultData = options.PlainResult ? plaintext : sealedResult.Ciphertext;
+        CcEnvelope? manifestEnvelope = options.PlainResult ? null : sealedResult.Envelope;
+        if (options.EnvelopeInData || options.AppendTag)
+        {
+            var env = new Dictionary<string, string?>
+            {
+                ["envelope"] = sealedResult.Envelope.Envelope,
+                ["recipientNode"] = sealedResult.Envelope.RecipientNode,
+                ["recipientThumbprintSha256"] = sealedResult.Envelope.RecipientThumbprintSha256,
+                ["wrappedKeyBase64"] = sealedResult.Envelope.WrappedKeyBase64,
+                ["nonceBase64"] = sealedResult.Envelope.NonceBase64,
+                ["tagBase64"] = options.AppendTag ? null : sealedResult.Envelope.TagBase64,
+                ["ciphertextBase64"] = Convert.ToBase64String(options.AppendTag
+                    ? [.. sealedResult.Ciphertext, .. Convert.FromBase64String(sealedResult.Envelope.TagBase64)]
+                    : sealedResult.Ciphertext),
+            };
+            resultData = JsonSerializer.SerializeToUtf8Bytes(env.Where(kv => kv.Value is not null).ToDictionary());
+            manifestEnvelope = null;
+        }
+
         return PackageBuilder.Build(new PackageContent
         {
             PacketType = ProtocolConstants.PacketTypeResult,
@@ -269,9 +388,106 @@ public sealed class MockNodeHost : IAsyncDisposable
             OriginalFileName = m.OriginalFileName,
             OriginalSizeBytes = plaintext.Length,
             ContentType = m.ContentType,
-            Data = sealedResult.Ciphertext,
-            ResultEnvelope = sealedResult.Envelope,
+            Data = resultData,
+            ResultEnvelope = manifestEnvelope,
         }, Identity, $"{options.BindAddress}:{Port}", TimeProvider.System);
+    }
+
+    /// <summary>Sobre CC-ENV-1 con la clave envuelta con OAEP-SHA1 (variante no estándar, ADR 0018).</summary>
+    private static SealedEnvelope SealWithOaepSha1(byte[] plaintext, System.Security.Cryptography.X509Certificates.X509Certificate2 recipient,
+        string recipientNode, string aad)
+    {
+        var cek = RandomNumberGenerator.GetBytes(32);
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var tag = new byte[16];
+        var ciphertext = new byte[plaintext.Length];
+        using (var aes = new AesGcm(cek, 16))
+        {
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, Encoding.UTF8.GetBytes(aad));
+        }
+
+        using var rsa = System.Security.Cryptography.X509Certificates.RSACertificateExtensions.GetRSAPublicKey(recipient)!;
+        var envelope = new CcEnvelope
+        {
+            Envelope = ProtocolConstants.EnvelopeName,
+            RecipientNode = recipientNode,
+            RecipientThumbprintSha256 = CertificateTools.Thumbprint(recipient),
+            WrappedKeyBase64 = Convert.ToBase64String(rsa.Encrypt(cek, RSAEncryptionPadding.OaepSHA1)),
+            NonceBase64 = Convert.ToBase64String(nonce),
+            TagBase64 = Convert.ToBase64String(tag),
+        };
+        CryptographicOperations.ZeroMemory(cek);
+        return new SealedEnvelope(envelope, ciphertext);
+    }
+
+    /// <summary>Aplica las variantes «descuidadas» (ADR 0018) al zip ya construido y lo re-firma si corresponde.</summary>
+    private BuiltPackage Sloppify(BuiltPackage built)
+    {
+        if (!(options.NoCertificate || options.NoSignature || options.LowercaseHashes || options.BadTimestamp))
+        {
+            return built;
+        }
+
+        using var input = new System.IO.Compression.ZipArchive(new MemoryStream(built.Zip), System.IO.Compression.ZipArchiveMode.Read);
+        var entries = input.Entries.ToDictionary(e => e.FullName, e =>
+        {
+            using var st = e.Open();
+            using var ms = new MemoryStream();
+            st.CopyTo(ms);
+            return ms.ToArray();
+        });
+        var node = System.Text.Json.Nodes.JsonNode.Parse(entries[ProtocolConstants.EntryManifest])!.AsObject();
+        if (options.LowercaseHashes)
+        {
+            node["certificateThumbprintSha256"] = Identity.Thumbprint.ToLowerInvariant();
+            node["encryptedSha256"] = node["encryptedSha256"]!.GetValue<string>().ToUpperInvariant();
+        }
+
+        if (options.BadTimestamp)
+        {
+            node["timestampUtc"] = Identifiers.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(-2));
+        }
+
+        var manifest = node.Deserialize<Manifest>(ProtocolJson.Options)!;
+        node["manifestSignatureBase64"] = RsaPss.SignBase64(Identity.PrivateKey, SignatureChain.Bytes(manifest));
+        if (options.NoSignature || options.NoCertificate)
+        {
+            node["manifestSignatureBase64"] = string.Empty;
+        }
+
+        if (options.NoCertificate)
+        {
+            node["certificateThumbprintSha256"] = string.Empty;
+            entries.Remove(ProtocolConstants.EntryCertificate);
+        }
+
+        entries[ProtocolConstants.EntryManifest] = JsonSerializer.SerializeToUtf8Bytes(node);
+        var zip = ZipSafety.Write(entries.Select(kv => (kv.Key, kv.Value, kv.Key == ProtocolConstants.EntryManifest)), DateTimeOffset.UtcNow);
+        return built with { Zip = zip };
+    }
+
+    /// <summary>Variante EQ01: quita del manifiesto los campos nulos (no están en la firma, así que sigue siendo válido).</summary>
+    private static BuiltPackage OmitNulls(BuiltPackage built)
+    {
+        using var input = new System.IO.Compression.ZipArchive(new MemoryStream(built.Zip), System.IO.Compression.ZipArchiveMode.Read);
+        var entries = input.Entries.ToDictionary(e => e.FullName, e =>
+        {
+            using var st = e.Open();
+            using var ms = new MemoryStream();
+            st.CopyTo(ms);
+            return ms.ToArray();
+        });
+        var node = System.Text.Json.Nodes.JsonNode.Parse(entries[ProtocolConstants.EntryManifest])!.AsObject();
+        foreach (var key in node.Where(kv => kv.Value is null).Select(kv => kv.Key).ToList())
+        {
+            node.Remove(key);
+        }
+
+        entries[ProtocolConstants.EntryManifest] = JsonSerializer.SerializeToUtf8Bytes(node);
+        var dataName = entries.ContainsKey(ProtocolConstants.EntryResult) ? ProtocolConstants.EntryResult : ProtocolConstants.EntryData;
+        var zip = ZipSafety.Write(new[] { dataName, ProtocolConstants.EntryCertificate, ProtocolConstants.EntryManifest }
+            .Select(n => (n, entries[n], n != dataName)), DateTimeOffset.UtcNow);
+        return built with { Zip = zip };
     }
 
     private static async Task<byte[]> Part(IFormCollection form, string name)

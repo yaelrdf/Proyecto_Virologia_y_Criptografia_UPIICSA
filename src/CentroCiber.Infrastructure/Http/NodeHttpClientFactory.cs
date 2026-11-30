@@ -8,14 +8,21 @@ namespace CentroCiber.Infrastructure.Http;
 /// Clientes HTTP hacia otros nodos. Con HTTPS se valida que la huella del certificado TLS
 /// coincida con la fijada en el directorio; no se valida cadena (certificados autofirmados, §5.2).
 /// </summary>
-public sealed class NodeHttpClientFactory : IDisposable
+public sealed class NodeHttpClientFactory(ISecurityModeSource? modes = null) : IDisposable
 {
     // Los nodos están en la LAN: nunca se usa el proxy del sistema.
     private readonly SocketsHttpHandler plainHandler = new() { PooledConnectionLifetime = TimeSpan.FromMinutes(2), UseProxy = false };
     private readonly Dictionary<string, SocketsHttpHandler> pinnedHandlers = new(StringComparer.Ordinal);
     private readonly Lock gate = new();
 
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(100);
+    private readonly TimeSpan? fixedTimeout;
+
+    /// <summary>Tiempo máximo por petición: 100 s en Estricto y más en los modos relajados (ADR 0018).</summary>
+    public TimeSpan Timeout
+    {
+        get => fixedTimeout ?? TimeoutProfile.For(modes?.Current ?? SecurityMode.Strict).HttpTimeout;
+        init => fixedTimeout = value;
+    }
 
     /// <summary>Cliente HTTP simple (sin TLS): descubrimiento, escaneo y nodos sin HTTPS.</summary>
     public HttpClient CreatePlain() => new(plainHandler, disposeHandler: false) { Timeout = Timeout };

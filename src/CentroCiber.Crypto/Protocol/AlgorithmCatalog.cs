@@ -38,6 +38,13 @@ public static class AlgorithmCatalog
     public const string HashSha = "HASHSHA";
     public const string HmacSha256 = "HMACSHA256";
     public const string AesGcm = "AESGCM";
+    public const string ChaCha20 = "CHACHA20";
+
+    /// <summary>
+    /// Algoritmos cuyo AAD es el <c>packetId</c> (§4.2). Al reenviarlos se conserva el <c>packetId</c>
+    /// para que el dueño pueda descifrarlos (ADR 0015).
+    /// </summary>
+    public static IReadOnlySet<string> PacketIdAadAlgorithms { get; } = new HashSet<string>(StringComparer.Ordinal) { AesGcm, ChaCha20 };
 
     private static readonly AlgorithmInfo[] Rows =
     [
@@ -82,6 +89,22 @@ public static class AlgorithmCatalog
 
     public static IReadOnlyList<AlgorithmInfo> OwnedBy(int teamNumber) =>
         Rows.Where(r => r.OwnerTeam == teamNumber).ToArray();
+
+    /// <summary>
+    /// ADR 0018: busca el código sin distinguir mayúsculas ni guiones/espacios (<c>hash-sha</c> → <c>HASHSHA</c>),
+    /// o por el nombre del algoritmo. Nulo si no se reconoce.
+    /// </summary>
+    public static AlgorithmInfo? ByCodeLoose(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return null;
+        }
+
+        static string Compact(string v) => new string([.. v.Where(char.IsAsciiLetterOrDigit)]).ToUpperInvariant();
+        var wanted = Compact(code);
+        return ByCode(code) ?? Rows.FirstOrDefault(r => Compact(r.Code) == wanted || Compact(r.Name) == wanted);
+    }
 
     /// <summary>§13.1 #7: algorithmId y algorithmCode coinciden con la tabla 4.1.</summary>
     public static bool IsConsistent(int algorithmId, string? algorithmCode) =>

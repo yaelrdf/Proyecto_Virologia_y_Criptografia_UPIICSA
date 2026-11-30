@@ -62,6 +62,7 @@
             <div class="alerta @(v.Valid ? "ok" : "error")" role="status"><b>@(v.Valid ? "Válido" : "NO válido")</b>: @v.Detail</div>
         }
         <div class="alerta ok">@outcome.Summary</div>
+        <WarningList Items="outcome.Result.Warnings" />
         @if (outcome.Stored is { } s)
         {
             <div class="row">

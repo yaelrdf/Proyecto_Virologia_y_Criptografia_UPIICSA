@@ -25,7 +25,7 @@ public sealed class RequestsController(InboxService inbox) : ControllerBase
             ?? throw new ProtocolException(ErrorCodes.Request, "Falta la parte 'package' con el .zip.");
         var remote = HttpContext.Connection.RemoteIpAddress;
         var remoteIp = remote is null ? null : $"{(remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote)}";
-        var response = await inbox.ReceiveAsync(zip, remoteIp, ct);
+        var response = await inbox.ReceiveAsync(zip, remoteIp, ct, Request.Headers[ProtocolConstants.HeaderNode].FirstOrDefault());
         HttpContext.Items[ProtocolApi.RequestIdItem] = response.PacketId;
         return StatusCode(StatusCodes.Status202Accepted, response);
     }

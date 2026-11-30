@@ -32,11 +32,17 @@ public sealed class ProviderJob
 /// Cola de trabajos en memoria. Se conservan los resultados al menos 1 h (§10.7);
 /// <see cref="Purge"/> elimina los terminados hace más de la retención.
 /// </summary>
-public sealed class JobQueue(TimeProvider clock)
+public sealed class JobQueue(TimeProvider clock, ISecurityModeSource? modes = null)
 {
     private readonly ConcurrentDictionary<string, ProviderJob> jobs = new(StringComparer.Ordinal);
+    private readonly TimeSpan? fixedRetention;
 
-    public TimeSpan Retention { get; init; } = ProtocolConstants.JobRetention;
+    /// <summary>Retención de resultados: 1 h en Estricto, más en los modos relajados (ADR 0018).</summary>
+    public TimeSpan Retention
+    {
+        get => fixedRetention ?? TimeoutProfile.For(modes?.Current ?? SecurityMode.Strict).JobRetention;
+        init => fixedRetention = value;
+    }
 
     /// <summary>Registra un trabajo que ya está corriendo y lo completa cuando termine la tarea.</summary>
     public ProviderJob Track(string requesterNode, string requestId, Task<(byte[] Zip, string FileName)> work, Action<ProviderJob>? onCompleted = null)

@@ -120,6 +120,26 @@ La matriz actual está en [Matriz.md](../interoperabilidad/Matriz.md): las combi
 
 <!-- TODO: lecciones del equipo (organización, coordinación con otros equipos, aprendizajes de criptografía) -->
 
+## 7 bis. Versión 1.1.0: pruebas con otros equipos
+
+- **Caso real con EQ01**: sus paquetes llegaban sin `requestId` ni `parts` y EQ08 los rechazaba con `E-MANIFEST`. Se corrigió (ADR 0014) y se agregó el diagnóstico de rechazos.
+- **Contradicción §4.2/§9.6**: AAD = `packetId` contra un `packetId` nuevo al reenviar. Se resolvió conservando el `packetId` en AESGCM y CHACHA20 (ADR 0015).
+- **Revisión de RelayCryptoNode (EQ06)**: solo lectura; su licencia es propietaria. Llevó a los ADR 0016 (solo campos firmados obligatorios) y 0017 (apertura tolerante de resultados). Ver [RelayCryptoNode.md](../interoperabilidad/RelayCryptoNode.md).
+- **Panel de pruebas**: páginas Enviar y Bandeja, con vista previa segura.
+- Los resultados de las pruebas de la versión 1.1.0 están en la descripción de la Release y en la CI (sección 4.3). <!-- TODO: copiar aquí el resumen de la ejecución de release.yml de v1.1.0 -->
+
+## 7 ter. Versión 1.2.0: modos de seguridad
+
+- **Problema:** varios equipos no implementaron todas las protecciones. Mandaban huellas, certificados o firmas vacíos, secretos sin sobre, hashes en otro formato o relojes desfasados. EQ08 los rechazaba, y algunos campos nulos terminaban en `500 E-INTERNAL`.
+- **Solución** ([ADR 0018](../arquitectura/decisiones/0018-security-modes.md)): tres modos en Ajustes.
+  - **Estricto**: el estándar.
+  - **Tolerante**: acepta lo vacío y los formatos alternos.
+  - **Demostración**: acepta todo lo legible, con advertencias ⚠.
+  - Los modos relajados alargan los tiempos de espera y reintentan.
+- **Lo que no se relaja en ningún modo:** el tamaño, la protección contra zip-bomb, los nombres de archivo locales y el formato de lo que EQ08 envía.
+- **Pruebas:** matriz de recepción en los tres modos, peticiones descuidadas, delegación a un `MockNode` con cada variante y reintentos ante `503`. La prueba con los equipos reales queda pendiente (🖐 H12.8).
+- **Ejecución local de la 1.2.0** (Linux, .NET SDK 10.0.115): 326 pruebas .NET (Crypto 78, Packaging 93, Web 32, Api 123) y 18 pruebas de interoperabilidad en Python, todas aprobadas; `dotnet format` sin cambios. También se probó a mano la interfaz con Playwright: Ajustes con los tres modos y la Bandeja con un paquete mínimo sin firma aceptado en Demostración.
+
 ## 8. Trabajo futuro
 
 - Prueba integrada con todos los equipos y llenado de la matriz §16.3.

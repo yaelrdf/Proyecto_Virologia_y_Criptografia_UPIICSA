@@ -9,6 +9,10 @@
     <span>HTTP <b>@Node.HttpPort</b> · HTTPS <b>@(Node.HttpsPort?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "desactivado")</b></span>
     <span><span class="cc-dot @(Beacon.Listening ? "" : "off")"></span>Oyente UDP @(Beacon.Listening ? "activo" : "inactivo")</span>
     <span>Huella <span class="mono">@Node.Identity.Thumbprint[..16]…</span></span>
+    <span>v@(CentroCiber.Web.Api.NodeVersionInfo.Current)</span>
+    <a href="ajustes" class="badge @(Node.Mode == SecurityMode.Strict ? "ok" : "warn")" title="Modo de seguridad (Ajustes)">
+        Modo: @Node.Mode.DisplayName()@(Node.Mode == SecurityMode.Strict ? "" : " ⚠")
+    </a>
     @if (Pending > 0)
     {
         <span><b>@Pending</b> evento(s) nuevos</span>
@@ -24,7 +28,11 @@
 
     private void OnEvent(NodeEvent e)
     {
-        Pending++;
+        if (e.Kind != NodeEventKind.SecurityModeChanged)
+        {
+            Pending++;
+        }
+
         _ = InvokeAsync(StateHasChanged);
     }
 

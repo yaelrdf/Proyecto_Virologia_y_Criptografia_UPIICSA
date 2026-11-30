@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using CentroCiber.Crypto.Identity;
+using CentroCiber.Crypto.Protocol;
 using CentroCiber.Infrastructure.Configuration;
 using CentroCiber.Infrastructure.Network;
 using CentroCiber.Infrastructure.Storage;
@@ -32,6 +33,14 @@ public sealed class NodeContext
     public TimeProvider Clock { get; }
 
     public PackageStore Store { get; }
+
+    /// <summary>Modo de seguridad vigente (ADR 0018); lo cambia Ajustes sin reiniciar.</summary>
+    public MutableSecurityMode Security { get; } = new();
+
+    public SecurityMode Mode => Security.Current;
+
+    /// <summary>Tiempos de espera del modo vigente.</summary>
+    public TimeoutProfile Timeouts => TimeoutProfile.For(Security.Current);
 
     public NodeIdentity Identity
     {

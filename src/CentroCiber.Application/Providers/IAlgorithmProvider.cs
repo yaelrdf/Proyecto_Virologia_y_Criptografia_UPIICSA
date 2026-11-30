@@ -27,6 +27,12 @@ public sealed record ForwardRequest
 
     /// <summary>Petición <c>/api/crypto/*</c> que originó la operación (nulo si es local desde la interfaz).</summary>
     public string? RequestId { get; init; }
+
+    /// <summary>Modo con el que se aceptó la petición (ADR 0018). Los usos locales de la interfaz son Estrictos.</summary>
+    public Crypto.Protocol.SecurityMode Mode { get; init; }
+
+    /// <summary>Donde se acumulan las advertencias de los modos relajados.</summary>
+    public ICollection<string>? Warnings { get; init; }
 }
 
 /// <summary>Petición <c>inverse</c> sobre un paquete <c>package</c> ya validado.</summary>
@@ -46,6 +52,14 @@ public sealed record InverseRequest
     public X509Certificate2? RecipientCertificate { get; init; }
 
     public string? RecipientNode { get; init; }
+
+    /// <summary>Modo con el que se aceptó la petición (ADR 0018).</summary>
+    public Crypto.Protocol.SecurityMode Mode { get; init; }
+
+    public ICollection<string>? Warnings { get; init; }
+
+    /// <summary>Demostración sin certificado del solicitante: el resultado va sin cifrar (ADR 0018).</summary>
+    public bool PlaintextResult { get; init; }
 }
 
 /// <summary>Resultado de una operación: el zip v2.0 producido (o un trabajo pendiente si es remoto asíncrono).</summary>
@@ -69,6 +83,9 @@ public sealed record OperationResult
     public string? ProviderNode { get; init; }
 
     public bool IsPending => PendingJobId is not null;
+
+    /// <summary>Advertencias de los modos relajados al delegar (ADR 0018).</summary>
+    public IReadOnlyList<string>? Warnings { get; init; }
 }
 
 /// <summary>

@@ -17,3 +17,8 @@ Cada decisión importante, o cada interpretación de algo ambiguo en el estánda
 | [0011](0011-job-result-access.md) | Acceso al resultado de un trabajo y destino incorrecto | **Propuesta** |
 | [0012](0012-certificate-notbefore.md) | `NotBefore` del certificado adelantado 10 minutos | Aceptada |
 | [0013](0013-hmac-variants.md) | Variantes y parámetros estrictos de HASHSHA y HMACSHA256 | Aceptada |
+| [0014](0014-tolerant-nullable-fields.md) | Campos anulables ausentes en manifiestos de otros nodos | **Propuesta** |
+| [0015](0015-forward-keeps-aad-packetid.md) | Al reenviar AESGCM y CHACHA20 se conserva el `packetId` | **Propuesta** |
+| [0016](0016-informational-fields-defaults.md) | Solo los campos firmados son obligatorios al recibir | **Propuesta** |
+| [0017](0017-tolerant-result-envelope.md) | Apertura tolerante de resultados (`resultEnvelope`) | **Propuesta** |
+| [0018](0018-security-modes.md) | Modos de seguridad: Estricto, Tolerante y Demostración | Aceptada |
