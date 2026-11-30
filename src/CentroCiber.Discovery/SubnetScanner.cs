@@ -11,12 +11,20 @@ public sealed record ScanHit(IPAddress Address, int Port, string NodeId, string 
 /// Escaneo HTTP de respaldo (§6.2): recorre la subred /24 en los puertos 5001–5020 con
 /// <c>GET /api/status</c>, 500 ms por intento y 64 conexiones en paralelo como máximo.
 /// </summary>
-public sealed class SubnetScanner(HttpClient http)
+public sealed class SubnetScanner(HttpClient http, ISecurityModeSource? modes = null)
 {
     private readonly Lock gate = new();
+    private readonly TimeSpan? fixedAttemptTimeout;
     private DateTimeOffset? lastAutomatic;
 
-    public TimeSpan AttemptTimeout { get; init; } = ProtocolConstants.ScanAttemptTimeout;
+    private SecurityMode Mode => modes?.Current ?? SecurityMode.Strict;
+
+    /// <summary>500 ms por intento en Estricto; más en los modos relajados (ADR 0018).</summary>
+    public TimeSpan AttemptTimeout
+    {
+        get => fixedAttemptTimeout ?? TimeoutProfile.For(Mode).ScanAttempt;
+        init => fixedAttemptTimeout = value;
+    }
 
     /// <summary>Hosts .1–.254 de la /24 de <paramref name="address"/>.</summary>
     public static IEnumerable<IPAddress> Slash24(IPAddress address)
@@ -33,7 +41,7 @@ public sealed class SubnetScanner(HttpClient http)
     {
         lock (gate)
         {
-            if (lastAutomatic is { } last && now - last < ProtocolConstants.ScanMinAutomaticInterval)
+            if (lastAutomatic is { } last && now - last < TimeoutProfile.For(Mode).ScanMinInterval)
             {
                 return false;
             }
@@ -69,6 +77,18 @@ public sealed class SubnetScanner(HttpClient http)
                 if (doc.RootElement.TryGetProperty("nodeId", out var id) && Identifiers.IsNodeId(id.GetString()))
                 {
                     hits.Add(new ScanHit(t.h, t.p, id.GetString()!, json));
+                }
+                else if (Mode.IsRelaxed() && doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    // ADR 0018: nodeId con otro nombre o formato (NodeId, node, "EQ5").
+                    var loose = doc.RootElement.EnumerateObject()
+                        .Where(p => p.Name.Equals("nodeId", StringComparison.OrdinalIgnoreCase) || p.Name.Equals("node", StringComparison.OrdinalIgnoreCase))
+                        .Select(p => Identifiers.NormalizeNodeId(p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.GetRawText()))
+                        .FirstOrDefault(n => n is not null);
+                    if (loose is not null)
+                    {
+                        hits.Add(new ScanHit(t.h, t.p, loose, json));
+                    }
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)

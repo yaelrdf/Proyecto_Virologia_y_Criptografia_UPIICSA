@@ -3,7 +3,9 @@ using System.Globalization;
 namespace CentroCiber.MockNode;
 
 /// <summary>
-/// Herramienta: <c>dotnet run --project tools/CentroCiber.MockNode -- [--port 5001] [--team 1] [--bind 0.0.0.0] [--async] [--omit-nulls] [--envelope-in-data] [--append-tag]</c>
+/// Herramienta: <c>dotnet run --project tools/CentroCiber.MockNode -- [--port 5001] [--team 1] [--bind 0.0.0.0] [--async] [--omit-nulls] [--envelope-in-data] [--append-tag]
+/// [--no-cert] [--no-signature] [--lowercase-hashes] [--bad-timestamp] [--empty-thumbprint] [--oaep-sha1] [--plain-result]
+/// [--fail-first N] [--slow-ms X]</c>
 /// </summary>
 internal static class MockNodeProgram
 {
@@ -18,6 +20,15 @@ internal static class MockNodeProgram
             OmitNullFields = args.Contains("--omit-nulls"),
             EnvelopeInData = args.Contains("--envelope-in-data"),
             AppendTag = args.Contains("--append-tag"),
+            NoCertificate = args.Contains("--no-cert"),
+            NoSignature = args.Contains("--no-signature"),
+            LowercaseHashes = args.Contains("--lowercase-hashes"),
+            BadTimestamp = args.Contains("--bad-timestamp"),
+            EmptyThumbprint = args.Contains("--empty-thumbprint"),
+            OaepSha1 = args.Contains("--oaep-sha1"),
+            PlainResult = args.Contains("--plain-result"),
+            FailFirst = int.Parse(Arg(args, "--fail-first") ?? "0", CultureInfo.InvariantCulture),
+            SlowMs = int.Parse(Arg(args, "--slow-ms") ?? "0", CultureInfo.InvariantCulture),
         };
         await using var node = await MockNodeHost.StartAsync(options);
         Console.WriteLine($"MockNode {node.NodeId} (AESGCM) en http://{options.BindAddress}:{node.Port}");

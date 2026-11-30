@@ -25,9 +25,17 @@ public sealed class DiscoveryPeer(NodeContext node, NodeDirectory directory, ILo
         TimestampUtc = Identifiers.FormatTimestamp(node.Clock.GetUtcNow()),
     };
 
+    public SecurityMode Mode => node.Mode;
+
     public async Task OnBeaconAsync(Beacon beacon, IPEndPoint from, CancellationToken ct)
     {
         logger.LogDebug("Anuncio de {Node} desde {From}", beacon.NodeId, from);
+        if (string.IsNullOrWhiteSpace(beacon.Ip))
+        {
+            // ADR 0018: anuncio sin IP → la del remitente.
+            beacon = beacon with { Ip = (from.Address.IsIPv4MappedToIPv6 ? from.Address.MapToIPv4() : from.Address).ToString() };
+        }
+
         // §6.1: un anuncio no es confiable por sí mismo; ObserveAsync verifica con status y certificate.
         await directory.ObserveAsync(beacon.NodeId, beacon.Ip, beacon.HttpPort, beacon.HttpsPort, beacon.CertificateThumbprintSha256,
             beacon.Algorithms, NodeSources.Beacon, beacon.Status == ProtocolConstants.StatusOffline ? ProtocolConstants.StatusOffline : ProtocolConstants.StatusOnline, ct);
@@ -35,7 +43,7 @@ public sealed class DiscoveryPeer(NodeContext node, NodeDirectory directory, ILo
 }
 
 /// <summary>Monitoreo: consulta nodos silenciosos y marca <c>offline</c> a los 90 s (§6.1).</summary>
-public sealed class NodeMonitorService(NodeDirectory directory, Jobs.JobQueue jobs, ILogger<NodeMonitorService> logger) : BackgroundService
+public sealed class NodeMonitorService(NodeContext node, NodeDirectory directory, Jobs.JobQueue jobs, ILogger<NodeMonitorService> logger) : BackgroundService
 {
     public TimeSpan Period { get; init; } = TimeSpan.FromSeconds(15);
 
@@ -45,7 +53,7 @@ public sealed class NodeMonitorService(NodeDirectory directory, Jobs.JobQueue jo
         {
             try
             {
-                await directory.ProbeQuietNodesAsync(TimeSpan.FromSeconds(60), stoppingToken);
+                await directory.ProbeQuietNodesAsync(node.Timeouts.ProbeQuietAfter, stoppingToken);
                 await directory.MarkStaleOfflineAsync(stoppingToken);
                 jobs.Purge();
             }

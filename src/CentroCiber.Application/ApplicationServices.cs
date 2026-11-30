@@ -34,7 +34,8 @@ public static class ApplicationServices
         services.AddSingleton<OperationsService>();
         services.AddSingleton<ProfileCatalog>();
         services.AddSingleton<Infrastructure.Http.NodeHttpClientFactory>();
-        services.AddSingleton(sp => new Discovery.SubnetScanner(sp.GetRequiredService<Infrastructure.Http.NodeHttpClientFactory>().CreatePlain()));
+        services.AddSingleton(sp => new Discovery.SubnetScanner(sp.GetRequiredService<Infrastructure.Http.NodeHttpClientFactory>().CreatePlain(),
+            context.Security));
         services.AddSingleton<DiscoveryPeer>();
         services.AddSingleton<Discovery.IBeaconPeer>(sp => sp.GetRequiredService<DiscoveryPeer>());
         var d = context.Options.Discovery;

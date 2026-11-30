@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using CentroCiber.Crypto.Protocol;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -14,6 +15,9 @@ public interface IBeaconPeer
     Beacon CreateBeacon(IPAddress localAddress, string status);
 
     Task OnBeaconAsync(Beacon beacon, IPEndPoint from, CancellationToken ct);
+
+    /// <summary>Modo de seguridad vigente (ADR 0018): en los modos relajados se aceptan anuncios no estándar.</summary>
+    SecurityMode Mode => SecurityMode.Strict;
 }
 
 /// <summary>Configuración del anuncio.</summary>
@@ -148,7 +152,7 @@ public sealed class BeaconService(BeaconSettings settings, IBeaconPeer peer, ILo
             try
             {
                 var result = await socket.ReceiveAsync(ct);
-                var beacon = BeaconCodec.Decode(result.Buffer, peer.OwnNodeId);
+                var beacon = BeaconCodec.Decode(result.Buffer, peer.OwnNodeId, peer.Mode);
                 if (beacon is null)
                 {
                     continue;

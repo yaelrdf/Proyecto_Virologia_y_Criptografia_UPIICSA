@@ -83,6 +83,9 @@ public sealed record OperationResult
     public string? ProviderNode { get; init; }
 
     public bool IsPending => PendingJobId is not null;
+
+    /// <summary>Advertencias de los modos relajados al delegar (ADR 0018).</summary>
+    public IReadOnlyList<string>? Warnings { get; init; }
 }
 
 /// <summary>

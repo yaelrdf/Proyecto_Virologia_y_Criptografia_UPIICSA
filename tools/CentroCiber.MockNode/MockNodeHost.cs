@@ -39,6 +39,35 @@ public sealed record MockNodeOptions
 
     /// <summary>Variante observada: etiqueta GCM pegada al final del cifrado, sin tagBase64 (ADR 0017).</summary>
     public bool AppendTag { get; init; }
+
+    // ADR 0018: equipos que no implementaron todas las protecciones.
+
+    /// <summary>Sin certificado: <c>/api/certificate</c> responde 404 y los paquetes no traen certificado, huella ni firma.</summary>
+    public bool NoCertificate { get; init; }
+
+    /// <summary>Paquetes con la firma del manifiesto vacía.</summary>
+    public bool NoSignature { get; init; }
+
+    /// <summary>Huella en minúsculas y <c>encryptedSha256</c> en MAYÚSCULAS (re-firmado así).</summary>
+    public bool LowercaseHashes { get; init; }
+
+    /// <summary><c>timestampUtc</c> 2 h atrasado (re-firmado así).</summary>
+    public bool BadTimestamp { get; init; }
+
+    /// <summary><c>certificateThumbprintSha256</c> vacío en <c>/api/status</c>.</summary>
+    public bool EmptyThumbprint { get; init; }
+
+    /// <summary>Resultado de <c>inverse</c> con la clave envuelta con RSA-OAEP-SHA1.</summary>
+    public bool OaepSha1 { get; init; }
+
+    /// <summary>Resultado de <c>inverse</c> sin cifrar (sin <c>resultEnvelope</c>).</summary>
+    public bool PlainResult { get; init; }
+
+    /// <summary>Las primeras N peticiones <c>/api/crypto/*</c> responden 503 <c>E-BUSY</c>.</summary>
+    public int FailFirst { get; init; }
+
+    /// <summary>Retraso artificial (ms) antes de responder <c>/api/crypto/*</c>.</summary>
+    public int SlowMs { get; init; }
 }
 
 /// <summary>
@@ -101,10 +130,12 @@ public sealed class MockNodeHost : IAsyncDisposable
             HttpPort = Port,
             HttpsPort = null,
             Algorithms = [new StatusAlgorithm(1, AlgorithmCatalog.AesGcm)],
-            CertificateThumbprintSha256 = Identity.Thumbprint,
+            CertificateThumbprintSha256 = options.EmptyThumbprint || options.NoCertificate ? string.Empty : Identity.Thumbprint,
             ServerTimeUtc = Identifiers.FormatTimestamp(DateTimeOffset.UtcNow),
         }));
-        web.MapGet("/api/certificate", () => Results.Text(Identity.CertificatePem, ProtocolConstants.PemContentType));
+        web.MapGet("/api/certificate", () => options.NoCertificate
+            ? Results.NotFound()
+            : Results.Text(Identity.CertificatePem, ProtocolConstants.PemContentType));
         web.MapGet("/api/algorithms", () => Results.Json(new AlgorithmsResponse(NodeId,
         [
             new AlgorithmProfile
@@ -134,8 +165,22 @@ public sealed class MockNodeHost : IAsyncDisposable
                 : Problem(ErrorCodes.JobNotFound, "jobId desconocido."));
     }
 
+    private int cryptoCalls;
+
+    public int CryptoCalls => cryptoCalls;
+
     private async Task<IResult> HandleCryptoAsync(string operation, HttpRequest http)
     {
+        if (Interlocked.Increment(ref cryptoCalls) <= options.FailFirst)
+        {
+            return Problem(ErrorCodes.Busy, "Ocupado (simulado).");
+        }
+
+        if (options.SlowMs > 0)
+        {
+            await Task.Delay(options.SlowMs);
+        }
+
         try
         {
             var form = await http.ReadFormAsync();
@@ -195,6 +240,8 @@ public sealed class MockNodeHost : IAsyncDisposable
                 built = OmitNulls(built);
             }
 
+            built = Sloppify(built);
+
             if (options.AlwaysAsync)
             {
                 var jobId = Identifiers.NewUuid();
@@ -250,7 +297,12 @@ public sealed class MockNodeHost : IAsyncDisposable
     private async Task<BuiltPackage> DecryptAsync(CryptoRequest request, byte[] zip, byte[] key, System.Security.Cryptography.X509Certificates.X509Certificate2 requesterCert)
     {
         var validator = new PackageValidator(TimeProvider.System, new MemoryReplay(), new NoTrust());
-        var package = await validator.ValidateAsync(zip, PackageValidationOptions.ForInverse, CancellationToken.None);
+        // Un nodo «descuidado» también es tolerante con sus propios paquetes (ADR 0018).
+        var sloppy = options.NoCertificate || options.NoSignature || options.LowercaseHashes || options.BadTimestamp;
+        var package = await validator.ValidateAsync(zip, PackageValidationOptions.ForInverse with
+        {
+            Mode = sloppy ? SecurityMode.Demo : SecurityMode.Strict,
+        }, CancellationToken.None);
         var m = package.Manifest;
         if (m.AlgorithmCode != AlgorithmCatalog.AesGcm)
         {
@@ -301,9 +353,11 @@ public sealed class MockNodeHost : IAsyncDisposable
         }
 
         var packetId = Identifiers.NewUuid();
-        var sealedResult = EnvelopeCrypto.Seal(plaintext, requesterCert, request.RequesterNode, packetId, includeCiphertext: false);
-        var resultData = sealedResult.Ciphertext;
-        CcEnvelope? manifestEnvelope = sealedResult.Envelope;
+        var sealedResult = options.OaepSha1
+            ? SealWithOaepSha1(plaintext, requesterCert, request.RequesterNode, packetId)
+            : EnvelopeCrypto.Seal(plaintext, requesterCert, request.RequesterNode, packetId, includeCiphertext: false);
+        var resultData = options.PlainResult ? plaintext : sealedResult.Ciphertext;
+        CcEnvelope? manifestEnvelope = options.PlainResult ? null : sealedResult.Envelope;
         if (options.EnvelopeInData || options.AppendTag)
         {
             var env = new Dictionary<string, string?>
@@ -337,6 +391,79 @@ public sealed class MockNodeHost : IAsyncDisposable
             Data = resultData,
             ResultEnvelope = manifestEnvelope,
         }, Identity, $"{options.BindAddress}:{Port}", TimeProvider.System);
+    }
+
+    /// <summary>Sobre CC-ENV-1 con la clave envuelta con OAEP-SHA1 (variante no estándar, ADR 0018).</summary>
+    private static SealedEnvelope SealWithOaepSha1(byte[] plaintext, System.Security.Cryptography.X509Certificates.X509Certificate2 recipient,
+        string recipientNode, string aad)
+    {
+        var cek = RandomNumberGenerator.GetBytes(32);
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var tag = new byte[16];
+        var ciphertext = new byte[plaintext.Length];
+        using (var aes = new AesGcm(cek, 16))
+        {
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, Encoding.UTF8.GetBytes(aad));
+        }
+
+        using var rsa = System.Security.Cryptography.X509Certificates.RSACertificateExtensions.GetRSAPublicKey(recipient)!;
+        var envelope = new CcEnvelope
+        {
+            Envelope = ProtocolConstants.EnvelopeName,
+            RecipientNode = recipientNode,
+            RecipientThumbprintSha256 = CertificateTools.Thumbprint(recipient),
+            WrappedKeyBase64 = Convert.ToBase64String(rsa.Encrypt(cek, RSAEncryptionPadding.OaepSHA1)),
+            NonceBase64 = Convert.ToBase64String(nonce),
+            TagBase64 = Convert.ToBase64String(tag),
+        };
+        CryptographicOperations.ZeroMemory(cek);
+        return new SealedEnvelope(envelope, ciphertext);
+    }
+
+    /// <summary>Aplica las variantes «descuidadas» (ADR 0018) al zip ya construido y lo re-firma si corresponde.</summary>
+    private BuiltPackage Sloppify(BuiltPackage built)
+    {
+        if (!(options.NoCertificate || options.NoSignature || options.LowercaseHashes || options.BadTimestamp))
+        {
+            return built;
+        }
+
+        using var input = new System.IO.Compression.ZipArchive(new MemoryStream(built.Zip), System.IO.Compression.ZipArchiveMode.Read);
+        var entries = input.Entries.ToDictionary(e => e.FullName, e =>
+        {
+            using var st = e.Open();
+            using var ms = new MemoryStream();
+            st.CopyTo(ms);
+            return ms.ToArray();
+        });
+        var node = System.Text.Json.Nodes.JsonNode.Parse(entries[ProtocolConstants.EntryManifest])!.AsObject();
+        if (options.LowercaseHashes)
+        {
+            node["certificateThumbprintSha256"] = Identity.Thumbprint.ToLowerInvariant();
+            node["encryptedSha256"] = node["encryptedSha256"]!.GetValue<string>().ToUpperInvariant();
+        }
+
+        if (options.BadTimestamp)
+        {
+            node["timestampUtc"] = Identifiers.FormatTimestamp(DateTimeOffset.UtcNow.AddHours(-2));
+        }
+
+        var manifest = node.Deserialize<Manifest>(ProtocolJson.Options)!;
+        node["manifestSignatureBase64"] = RsaPss.SignBase64(Identity.PrivateKey, SignatureChain.Bytes(manifest));
+        if (options.NoSignature || options.NoCertificate)
+        {
+            node["manifestSignatureBase64"] = string.Empty;
+        }
+
+        if (options.NoCertificate)
+        {
+            node["certificateThumbprintSha256"] = string.Empty;
+            entries.Remove(ProtocolConstants.EntryCertificate);
+        }
+
+        entries[ProtocolConstants.EntryManifest] = JsonSerializer.SerializeToUtf8Bytes(node);
+        var zip = ZipSafety.Write(entries.Select(kv => (kv.Key, kv.Value, kv.Key == ProtocolConstants.EntryManifest)), DateTimeOffset.UtcNow);
+        return built with { Zip = zip };
     }
 
     /// <summary>Variante EQ01: quita del manifiesto los campos nulos (no están en la firma, así que sigue siendo válido).</summary>
