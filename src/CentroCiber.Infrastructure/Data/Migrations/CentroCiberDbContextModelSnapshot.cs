@@ -373,6 +373,9 @@ namespace CentroCiber.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("WarningsJson")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Status");
@@ -773,6 +776,9 @@ namespace CentroCiber.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("SecurityMode")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.ToTable("Settings", (string)null);
@@ -786,7 +792,8 @@ namespace CentroCiber.Infrastructure.Data.Migrations
                             EnabledVariants = "SHA-256,SHA-512,HMAC-SHA256",
                             HttpsEnabled = true,
                             MaxPayloadBytes = 52428800L,
-                            PfxFileName = "identidad.pfx"
+                            PfxFileName = "identidad.pfx",
+                            SecurityMode = 2
                         });
                 });
 

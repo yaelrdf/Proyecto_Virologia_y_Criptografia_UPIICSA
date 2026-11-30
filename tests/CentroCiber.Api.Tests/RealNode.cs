@@ -57,6 +57,7 @@ public sealed class RealNode : IAsyncDisposable
             ["Node:AdvertisedIp"] = "127.0.0.1",
             ["Node:Discovery:Enabled"] = "false",
             ["PFX_PASSWORD"] = "prueba-local",
+            ["Node:SecurityMode"] = "Strict",
             ["Logging:LogLevel:Default"] = "Warning",
         };
         foreach (var kv in extra ?? [])

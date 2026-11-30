@@ -65,6 +65,7 @@ public static class EnvelopeCrypto
 
     private static byte[] OpenCore(CcEnvelope envelope, NodeIdentity identity, string aadId, byte[]? detached)
     {
+        ArgumentNullException.ThrowIfNull(envelope);
         if (!string.Equals(envelope.Envelope, ProtocolConstants.EnvelopeName, StringComparison.Ordinal))
         {
             throw new ProtocolException(ErrorCodes.EnvDecrypt, "Tipo de sobre no soportado.");
@@ -77,6 +78,12 @@ public static class EnvelopeCrypto
             throw new ProtocolException(ErrorCodes.EnvRecipient, "El sobre no está dirigido a este nodo.");
         }
 
+        if (string.IsNullOrEmpty(envelope.WrappedKeyBase64) || string.IsNullOrEmpty(envelope.NonceBase64)
+            || string.IsNullOrEmpty(envelope.TagBase64))
+        {
+            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre tiene campos vacíos (wrappedKeyBase64, nonceBase64 o tagBase64).");
+        }
+
         byte[]? cek = null;
         try
         {
@@ -84,8 +91,9 @@ public static class EnvelopeCrypto
             var nonce = Convert.FromBase64String(envelope.NonceBase64);
             var tag = Convert.FromBase64String(envelope.TagBase64);
             var ciphertext = detached
-                ?? Convert.FromBase64String(envelope.CiphertextBase64
-                    ?? throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no trae ciphertextBase64."));
+                ?? Convert.FromBase64String(string.IsNullOrEmpty(envelope.CiphertextBase64)
+                    ? throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no trae ciphertextBase64.")
+                    : envelope.CiphertextBase64);
             if (nonce.Length != ProtocolConstants.EnvelopeNonceBytes || tag.Length != ProtocolConstants.EnvelopeTagBytes)
             {
                 throw new ProtocolException(ErrorCodes.EnvDecrypt, "Nonce o etiqueta con longitud inválida.");
@@ -135,9 +143,39 @@ public static class EnvelopeCrypto
     }
 
     /// <summary>Abre un sobre de secretos y devuelve el diccionario de cadenas.</summary>
-    public static Dictionary<string, string> OpenSecrets(CcEnvelope envelope, NodeIdentity identity, string requestId)
+    public static Dictionary<string, string> OpenSecrets(CcEnvelope envelope, NodeIdentity identity, string requestId) =>
+        ReadSecrets(Open(envelope, identity, requestId), SecurityMode.Strict, null);
+
+    /// <summary>
+    /// Abre un sobre de secretos con las variantes de <paramref name="mode"/> (ADR 0018): en modos relajados se
+    /// aceptan la etiqueta pegada, AAD vacío, OAEP-SHA1, el texto cifrado dentro del sobre o aparte, y valores no
+    /// texto (números y booleanos se convierten a texto).
+    /// </summary>
+    public static Dictionary<string, string> OpenSecrets(System.Text.Json.JsonElement envelope, NodeIdentity identity, string requestId,
+        SecurityMode mode, ICollection<string>? warnings)
     {
-        var plain = Open(envelope, identity, requestId);
+        var fields = EnvelopeFields.FromLoose(envelope);
+        if (string.IsNullOrEmpty(fields.CiphertextBase64))
+        {
+            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre de secretos no trae ciphertextBase64.");
+        }
+
+        byte[] ciphertext;
+        try
+        {
+            ciphertext = Convert.FromBase64String(fields.CiphertextBase64);
+        }
+        catch (FormatException ex)
+        {
+            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre tiene Base64 inválido.", ex);
+        }
+
+        return ReadSecrets(ResultEnvelopeOpener.OpenFields(fields, ciphertext, identity, [requestId], mode, warnings), mode, warnings);
+    }
+
+    /// <summary>Convierte el JSON de secretos (objeto de cadenas) en diccionario y borra el texto plano.</summary>
+    public static Dictionary<string, string> ReadSecrets(byte[] plain, SecurityMode mode, ICollection<string>? warnings)
+    {
         try
         {
             using var doc = JsonDocument.Parse(plain);
@@ -151,7 +189,14 @@ public static class EnvelopeCrypto
             {
                 if (p.Value.ValueKind != JsonValueKind.String)
                 {
-                    throw new ProtocolException(ErrorCodes.Params, $"El secreto {p.Name} debe ser una cadena.");
+                    if (!mode.IsRelaxed() || p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.Null)
+                    {
+                        throw new ProtocolException(ErrorCodes.Params, $"El secreto {p.Name} debe ser una cadena.");
+                    }
+
+                    warnings?.Add($"El secreto {p.Name} no era cadena; se convirtió a texto.");
+                    result[p.Name] = p.Value.GetRawText();
+                    continue;
                 }
 
                 result[p.Name] = p.Value.GetString()!;

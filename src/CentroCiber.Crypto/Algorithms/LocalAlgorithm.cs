@@ -1,10 +1,14 @@
+using CentroCiber.Crypto.Protocol;
+
 namespace CentroCiber.Crypto.Algorithms;
 
 /// <summary>Entrada de <c>forward</c>: datos, opciones públicas y secretos (todos cadenas, §4.2).</summary>
 public sealed record ForwardInput(
     byte[] Data,
     IReadOnlyDictionary<string, string> Options,
-    IReadOnlyDictionary<string, string> Secrets);
+    IReadOnlyDictionary<string, string> Secrets,
+    SecurityMode Mode = SecurityMode.Strict,
+    ICollection<string>? Warnings = null);
 
 /// <summary>Salida de <c>forward</c>: contenido de <c>datos.enc</c> y <c>publicParameters</c>.</summary>
 public sealed record ForwardOutput(byte[] Data, IReadOnlyDictionary<string, string> PublicParameters, string AlgorithmName);
@@ -14,7 +18,9 @@ public sealed record InverseInput(
     byte[] Data,
     IReadOnlyDictionary<string, string> PublicParameters,
     IReadOnlyDictionary<string, string> Options,
-    IReadOnlyDictionary<string, string> Secrets);
+    IReadOnlyDictionary<string, string> Secrets,
+    SecurityMode Mode = SecurityMode.Strict,
+    ICollection<string>? Warnings = null);
 
 /// <summary>Salida de <c>inverse</c>: original recuperado y, para hash/MAC, el veredicto.</summary>
 public sealed record InverseOutput(byte[] Original, bool? Valid, string? Detail, string AlgorithmName);

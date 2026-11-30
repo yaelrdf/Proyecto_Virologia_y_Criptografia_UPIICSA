@@ -26,7 +26,7 @@ public sealed class HmacSha256Algorithm : ILocalAlgorithm
     {
         ParameterRules.AllowOnly(input.Options, OptionMacAlgorithm);
         var variant = Variant(input.Options.GetValueOrDefault(OptionMacAlgorithm, HmacSha256));
-        var key = ReadKey(input.Secrets);
+        var key = ReadKey(input.Secrets, input.Mode, input.Warnings);
         try
         {
             var mac = Compute(key, input.Data);
@@ -47,7 +47,7 @@ public sealed class HmacSha256Algorithm : ILocalAlgorithm
         ParameterRules.AllowOnly(input.Options, OptionMacAlgorithm);
         var variant = Variant(ParameterRules.Require(input.PublicParameters, OptionMacAlgorithm));
         var expectedHex = ParameterRules.Require(input.PublicParameters, ParamMacHex);
-        var key = ReadKey(input.Secrets);
+        var key = ReadKey(input.Secrets, input.Mode, input.Warnings);
         try
         {
             var actual = Compute(key, input.Data);
@@ -64,7 +64,7 @@ public sealed class HmacSha256Algorithm : ILocalAlgorithm
         ? value
         : throw new ProtocolException(ErrorCodes.Params, $"macAlgorithm debe ser {HmacSha256} (HMAC-SHA512 no se ofrece en este nodo).");
 
-    private static byte[] ReadKey(IReadOnlyDictionary<string, string> secrets)
+    private static byte[] ReadKey(IReadOnlyDictionary<string, string> secrets, SecurityMode mode, ICollection<string>? warnings)
     {
         ParameterRules.AllowOnly(secrets, SecretKey);
         if (!secrets.TryGetValue(SecretKey, out var b64) || string.IsNullOrEmpty(b64))
@@ -79,10 +79,28 @@ public sealed class HmacSha256Algorithm : ILocalAlgorithm
         }
         catch (FormatException ex)
         {
-            throw new ProtocolException(ErrorCodes.Params, "El secreto 'key' no es Base64 válido.", ex);
+            if (!mode.IsDemo())
+            {
+                throw new ProtocolException(ErrorCodes.Params, "El secreto 'key' no es Base64 válido.", ex);
+            }
+
+            // ADR 0018, Demostración: clave en hex o, si no, el texto UTF-8 tal cual.
+            if (Hex.TryDecode(b64, out key))
+            {
+                warnings?.Add("La clave HMAC venía en hex (el estándar pide Base64).");
+            }
+            else
+            {
+                key = System.Text.Encoding.UTF8.GetBytes(b64);
+                warnings?.Add("La clave HMAC venía como texto; se usaron sus bytes UTF-8 (el estándar pide Base64).");
+            }
         }
 
-        if (key.Length < MinKeyBytes)
+        if (key.Length < MinKeyBytes && mode.IsDemo())
+        {
+            warnings?.Add($"La clave HMAC mide {key.Length} bytes (el estándar pide al menos {MinKeyBytes}).");
+        }
+        else if (key.Length < MinKeyBytes)
         {
             CryptographicOperations.ZeroMemory(key);
             throw new ProtocolException(ErrorCodes.Params, $"La clave HMAC debe medir al menos {MinKeyBytes} bytes.");

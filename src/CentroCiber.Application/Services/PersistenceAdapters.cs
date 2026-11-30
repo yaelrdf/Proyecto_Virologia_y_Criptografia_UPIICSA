@@ -46,6 +46,9 @@ public sealed class AuditService(IDbContextFactory<CentroCiberDbContext> dbf, Ti
     public const string EventDelegateError = "delegate.error";
     public const string EventOutboxSent = "outbox.sent";
 
+    /// <summary>Algo se aceptó gracias al modo Tolerante o Demostración (ADR 0018).</summary>
+    public const string EventApiWarning = "api.warning";
+
     public async Task LogAsync(string evt, string? nodeId, string? code, string? detail, CancellationToken ct = default)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
@@ -79,7 +82,7 @@ public sealed class AuditService(IDbContextFactory<CentroCiberDbContext> dbf, Ti
 }
 
 /// <summary>Ajustes persistidos (tabla <c>Settings</c>).</summary>
-public sealed class SettingsService(IDbContextFactory<CentroCiberDbContext> dbf)
+public sealed class SettingsService(IDbContextFactory<CentroCiberDbContext> dbf, NodeContext node)
 {
     public async Task<SettingsEntity> GetAsync(CancellationToken ct = default)
     {
@@ -92,6 +95,9 @@ public sealed class SettingsService(IDbContextFactory<CentroCiberDbContext> dbf)
         await using var db = await dbf.CreateDbContextAsync(ct);
         db.Settings.Update(settings);
         await db.SaveChangesAsync(ct);
+        node.Security.Current = Enum.IsDefined((Crypto.Protocol.SecurityMode)settings.SecurityMode)
+            ? (Crypto.Protocol.SecurityMode)settings.SecurityMode
+            : Crypto.Protocol.SecurityMode.Strict;
     }
 
     public async Task<IReadOnlySet<string>> EnabledVariantsAsync(CancellationToken ct = default)

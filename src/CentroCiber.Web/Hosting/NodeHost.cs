@@ -32,10 +32,19 @@ public static class NodeHost
         var connection = $"Data Source={Path.Combine(dataPath, options.DatabaseFileName)}";
         var dbOptions = new DbContextOptionsBuilder<CentroCiberDbContext>().UseSqlite(connection).Options;
         bool httpsSetting;
+        SecurityMode securityMode;
         using (var db = new CentroCiberDbContext(dbOptions))
         {
             db.Database.Migrate();
-            httpsSetting = db.Settings.AsNoTracking().Single(s => s.Id == 1).HttpsEnabled;
+            var stored = db.Settings.Single(s => s.Id == 1);
+            httpsSetting = stored.HttpsEnabled;
+            if (options.SecurityMode is { } forced && stored.SecurityMode != (int)forced)
+            {
+                stored.SecurityMode = (int)forced;
+                db.SaveChanges();
+            }
+
+            securityMode = Enum.IsDefined((SecurityMode)stored.SecurityMode) ? (SecurityMode)stored.SecurityMode : SecurityMode.Strict;
         }
 
         builder.Services.AddDbContextFactory<CentroCiberDbContext>(o => o.UseSqlite(connection));
@@ -58,6 +67,7 @@ public static class NodeHost
 
         var httpsActive = options.HttpsEnabled && httpsSetting;
         var context = new NodeContext(options, identity, dataPath, httpsActive, clock);
+        context.Security.Current = securityMode;
 
         builder.WebHost.ConfigureKestrel(k =>
         {

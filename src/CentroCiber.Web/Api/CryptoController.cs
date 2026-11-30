@@ -55,9 +55,15 @@ public sealed class CryptoController(CryptoRequestHandler handler) : ControllerB
             Cover = await ProtocolApi.ReadPartAsync(form, ProtocolConstants.PartCover, ct),
             Package = await ProtocolApi.ReadPartAsync(form, ProtocolConstants.PartPackage, ct),
             RemoteIp = remote is null ? null : (remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote).ToString(),
+            HeaderNode = Request.Headers[ProtocolConstants.HeaderNode].FirstOrDefault(),
         }, ct);
         HttpContext.Items[ProtocolApi.RequestIdItem] = response.RequestId;
         Response.Headers[ProtocolConstants.HeaderRequestId] = response.RequestId;
+        if (response.Warnings.Count > 0)
+        {
+            // Informativo (ADR 0018): solo el número; el detalle queda en la bitácora del nodo.
+            Response.Headers[ProtocolConstants.HeaderWarnings] = response.Warnings.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         if (response.Job is { } job)
         {
             return StatusCode(StatusCodes.Status202Accepted, job);

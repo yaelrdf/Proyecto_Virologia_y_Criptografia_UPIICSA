@@ -46,4 +46,27 @@ public static class RsaPss
             return false;
         }
     }
+
+    /// <summary>
+    /// Firma RSA con PKCS#1 v1.5 y SHA-256. Solo se usa en modos relajados (ADR 0018) para reconocer
+    /// nodos que firmaron con el relleno equivocado.
+    /// </summary>
+    public static bool VerifyPkcs1(X509Certificate2 certificate, ReadOnlySpan<byte> data, string? signatureBase64)
+    {
+        if (string.IsNullOrEmpty(signatureBase64))
+        {
+            return false;
+        }
+
+        try
+        {
+            var signature = Convert.FromBase64String(signatureBase64);
+            using var rsa = certificate.GetRSAPublicKey();
+            return rsa is not null && rsa.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
+            return false;
+        }
+    }
 }

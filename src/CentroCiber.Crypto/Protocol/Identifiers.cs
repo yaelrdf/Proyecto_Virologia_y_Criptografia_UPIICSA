@@ -70,4 +70,62 @@ public static partial class Identifiers
     /// <summary>Trunca a segundos, como exige el formato <c>timestampUtc</c>.</summary>
     public static DateTimeOffset TruncateToSeconds(DateTimeOffset value) =>
         new(value.UtcTicks - (value.UtcTicks % TimeSpan.TicksPerSecond), TimeSpan.Zero);
+
+    /// <summary>
+    /// ADR 0018: lee fechas en otros formatos ISO 8601 (milisegundos, desplazamiento, sin <c>Z</c>) o en
+    /// segundos/milisegundos Unix, y las devuelve en UTC truncadas a segundos.
+    /// </summary>
+    public static bool TryParseFlexibleTimestamp(string? value, out DateTimeOffset result)
+    {
+        result = default;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        if (TryParseTimestamp(value, out result))
+        {
+            return true;
+        }
+
+        if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unix))
+        {
+            try
+            {
+                result = TruncateToSeconds(unix > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(unix) : DateTimeOffset.FromUnixTimeSeconds(unix));
+                return true;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return false;
+            }
+        }
+
+        if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+        {
+            result = TruncateToSeconds(parsed.ToUniversalTime());
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>ADR 0018: <c>EQ8</c>, <c>eq08</c>, <c>Equipo 8</c> u <c>8</c> → <c>EQ08</c>; nulo si no hay número 1–99.</summary>
+    public static string? NormalizeNodeId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (IsNodeId(value))
+        {
+            return value;
+        }
+
+        var digits = new string([.. value.SkipWhile(c => !char.IsAsciiDigit(c)).TakeWhile(char.IsAsciiDigit)]);
+        return digits.Length is > 0 and <= 2 && int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && IsTeamNumber(n)
+            ? ProtocolConstants.NodeIdFor(n)
+            : null;
+    }
 }

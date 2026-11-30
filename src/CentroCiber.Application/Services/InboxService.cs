@@ -21,14 +21,14 @@ public sealed class InboxService(
     public const string FolderInbox = "bandeja";
 
     /// <summary>Recibe un zip de otro nodo; si pasa §13.1 queda <c>Pendiente</c>.</summary>
-    public async Task<ReceiveResponse> ReceiveAsync(byte[] zip, string? remoteIp, CancellationToken ct)
+    public async Task<ReceiveResponse> ReceiveAsync(byte[] zip, string? remoteIp, CancellationToken ct, string? headerNode = null)
     {
         if (!(await settings.GetAsync(ct)).AcceptingPackages)
         {
             throw new ProtocolException(ErrorCodes.Busy, "Este nodo no está aceptando paquetes en este momento.");
         }
 
-        var report = await validator.ValidateWithReportAsync(zip, PackageValidationOptions.Inbox, ct);
+        var report = await validator.ValidateWithReportAsync(zip, PackageValidationOptions.Inbox with { HeaderNode = headerNode }, ct);
         if (report.Error is { } error)
         {
             await RecordInvalidAsync(zip, remoteIp, error, ct);
@@ -50,10 +50,12 @@ public sealed class InboxService(
                 FileName = PackageNaming.FileName(m),
                 AlgorithmCode = m.AlgorithmCode,
                 OperationName = m.OperationName,
-                ValidationResult = package.SenderPinned ? ValidationLabels.SignatureOk : ValidationLabels.Unconfirmed,
+                ValidationResult = package.HasWarnings ? $"{ValidationLabels.WithWarnings} ({package.Warnings!.Count})"
+                    : package.SenderPinned ? ValidationLabels.SignatureOk : ValidationLabels.Unconfirmed,
                 Status = RequestStates.Pending,
                 StoragePath = path,
                 ManifestJson = JsonSerializer.Serialize(m, ProtocolJson.Options),
+                WarningsJson = package.HasWarnings ? JsonSerializer.Serialize(package.Warnings) : null,
                 ReceivedUtc = now.UtcDateTime,
             };
             db.Requests.Add(row);
@@ -61,6 +63,12 @@ public sealed class InboxService(
         }
 
         await audit.LogAsync("inbox.received", m.SourceNode, null, $"{m.AlgorithmCode} {m.PacketId}", ct);
+        if (package.HasWarnings)
+        {
+            await audit.LogAsync(AuditService.EventApiWarning, m.SourceNode, null,
+                $"Bandeja ({node.Mode.DisplayName()}): {package.Warnings!.Count} advertencias. " + string.Join(" | ", package.Warnings.Take(5)), ct);
+        }
+
         if ((await settings.GetAsync(ct)).AutoAcceptInbox)
         {
             // Panel de pruebas: la respuesta 202 sigue diciendo "Pendiente" (§10.5); la aceptación es local.
@@ -161,9 +169,16 @@ public sealed class InboxService(
         try
         {
             using var archive = ZipSafety.Open(zip);
-            m = PackageValidator.ParseManifest(ZipSafety.ReadAll(archive.GetEntry(ProtocolConstants.EntryManifest)!));
+            var entry = archive.GetEntry(ProtocolConstants.EntryManifest);
+            if (entry is null)
+            {
+                return;
+            }
+
+            m = PackageValidator.ParseManifest(ZipSafety.ReadAll(entry),
+                new ManifestContext(node.Mode, null, null, node.Clock.GetUtcNow())).Manifest;
         }
-        catch (ProtocolException)
+        catch (Exception ex) when (ex is ProtocolException or InvalidDataException or ArgumentException)
         {
             return;
         }

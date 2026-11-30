@@ -14,8 +14,14 @@ public static class PackageNaming
         }
 
         var stamp = ts.UtcDateTime.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-        var sha8 = m.EncryptedSha256[..8].ToUpperInvariant();
-        var baseName = $"{m.SourceNode}_{m.AlgorithmCode}_{stamp}_{sha8}{ProtocolConstants.ZipExtension}";
+
+        // ADR 0018: paquetes de modos relajados pueden traer el hash vacío o códigos con otros caracteres.
+        var hash = new string([.. (m.EncryptedSha256 ?? string.Empty).Where(char.IsAsciiHexDigit)]);
+        var sha8 = (hash.Length >= 8 ? hash[..8] : hash.PadRight(8, '0')).ToUpperInvariant();
+        var code = new string([.. (m.AlgorithmCode ?? string.Empty).Where(char.IsAsciiLetterOrDigit)]);
+        var baseName = $"{Safe(m.SourceNode)}_{(code.Length == 0 ? "DESCONOCIDO" : code)}_{stamp}_{sha8}{ProtocolConstants.ZipExtension}";
         return m.PacketType == ProtocolConstants.PacketTypeResult ? ProtocolConstants.ResultFilePrefix + baseName : baseName;
     }
+
+    private static string Safe(string? nodeId) => Identifiers.IsNodeId(nodeId) ? nodeId! : "EQ00";
 }

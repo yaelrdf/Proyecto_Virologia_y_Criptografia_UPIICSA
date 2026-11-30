@@ -15,6 +15,7 @@ public static class ApplicationServices
     {
         services.AddSingleton(context);
         services.AddSingleton(context.Clock);
+        services.AddSingleton<Crypto.Protocol.ISecurityModeSource>(context.Security);
         services.AddSingleton<NotificationHub>();
         services.AddSingleton<ILocalAlgorithm, HashShaAlgorithm>();
         services.AddSingleton<ILocalAlgorithm, HmacSha256Algorithm>();

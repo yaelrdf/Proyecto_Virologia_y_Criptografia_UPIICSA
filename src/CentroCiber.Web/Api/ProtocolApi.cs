@@ -198,7 +198,14 @@ public sealed class CryptoConcurrencyLimiter(NodeContext node)
 
     public bool TryEnter()
     {
-        if (Interlocked.Increment(ref active) > node.Options.MaxConcurrentCryptoRequests)
+        // ADR 0018: en Demostración se admite el doble antes de responder E-BUSY (0 = desactivado, para pruebas).
+        var limit = node.Options.MaxConcurrentCryptoRequests;
+        if (node.Mode.IsDemo() && limit > 0)
+        {
+            limit *= 2;
+        }
+
+        if (Interlocked.Increment(ref active) > limit)
         {
             Interlocked.Decrement(ref active);
             return false;

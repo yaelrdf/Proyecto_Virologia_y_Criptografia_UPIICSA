@@ -48,7 +48,16 @@ public static class ResultEnvelopeOpener
     /// Abre el resultado: primero el sobre dentro de <paramref name="resultData"/> (si lo hay); si no, el
     /// <paramref name="manifestEnvelope"/> con <paramref name="resultData"/> como texto cifrado.
     /// </summary>
-    public static byte[] Open(CcEnvelope? manifestEnvelope, byte[] resultData, NodeIdentity identity, IEnumerable<string?> aadCandidates)
+    public static byte[] Open(CcEnvelope? manifestEnvelope, byte[] resultData, NodeIdentity identity, IEnumerable<string?> aadCandidates) =>
+        Open(manifestEnvelope, resultData, identity, aadCandidates, SecurityMode.Strict, null);
+
+    /// <summary>
+    /// Como <see cref="Open(CcEnvelope?, byte[], NodeIdentity, IEnumerable{string?})"/>, con las variantes que permite
+    /// <paramref name="mode"/> (ADR 0018). En <see cref="SecurityMode.Demo"/>, si no hay ningún sobre, el contenido se
+    /// devuelve tal cual (resultado en claro) y se agrega una advertencia.
+    /// </summary>
+    public static byte[] Open(CcEnvelope? manifestEnvelope, byte[] resultData, NodeIdentity identity, IEnumerable<string?> aadCandidates,
+        SecurityMode mode, ICollection<string>? warnings)
     {
         EnvelopeFields fields;
         byte[] ciphertext;
@@ -62,25 +71,53 @@ public static class ResultEnvelopeOpener
             fields = EnvelopeFields.From(manifestEnvelope);
             ciphertext = resultData;
         }
+        else if (mode.IsDemo())
+        {
+            warnings?.Add("El resultado venía sin cifrar (sin sobre CC-ENV-1).");
+            return [.. resultData];
+        }
         else
         {
             throw new ProtocolException(ErrorCodes.Manifest, "El resultado no trae resultEnvelope ni un sobre CC-ENV-1 en resultado.enc.");
         }
 
-        if (fields.Envelope is { } name && !name.Equals(ProtocolConstants.EnvelopeName, StringComparison.OrdinalIgnoreCase))
+        return OpenFields(fields, ciphertext, identity, aadCandidates, mode, warnings);
+    }
+
+    /// <summary>
+    /// Abre un sobre a partir de sus campos. En modo estricto exige §8.3 (salvo la etiqueta pegada y los AAD
+    /// candidatos de ADR 0017). En modos relajados acepta además campos de destinatario vacíos, AAD vacío,
+    /// RSA-OAEP-SHA1 y claves AES de 16/24 bytes; en Demostración también PKCS#1 v1.5.
+    /// </summary>
+    public static byte[] OpenFields(EnvelopeFields fields, byte[] ciphertext, NodeIdentity identity, IEnumerable<string?> aadCandidates,
+        SecurityMode mode, ICollection<string>? warnings)
+    {
+        if (fields.Envelope is { Length: > 0 } name && !name.Equals(ProtocolConstants.EnvelopeName, StringComparison.OrdinalIgnoreCase))
         {
-            throw new ProtocolException(ErrorCodes.EnvDecrypt, $"Tipo de sobre no soportado: {name}.");
+            if (!mode.IsRelaxed())
+            {
+                throw new ProtocolException(ErrorCodes.EnvDecrypt, $"Tipo de sobre no soportado: {name}.");
+            }
+
+            warnings?.Add($"Tipo de sobre no estándar: {name}.");
         }
 
-        if ((fields.RecipientThumbprint is { } thumb && !thumb.Equals(identity.Thumbprint, StringComparison.OrdinalIgnoreCase))
-            || (fields.RecipientNode is { } node && !node.Equals(identity.NodeId, StringComparison.OrdinalIgnoreCase)))
+        var thumbMismatch = fields.RecipientThumbprint is { Length: > 0 } thumb
+            && !Hex.NormalizeThumbprint(thumb).Equals(identity.Thumbprint, StringComparison.Ordinal);
+        var nodeMismatch = fields.RecipientNode is { Length: > 0 } rnode && !rnode.Equals(identity.NodeId, StringComparison.OrdinalIgnoreCase);
+        if (thumbMismatch || nodeMismatch)
         {
-            throw new ProtocolException(ErrorCodes.EnvRecipient, "El sobre del resultado no está dirigido a este nodo.");
+            if (!mode.IsRelaxed())
+            {
+                throw new ProtocolException(ErrorCodes.EnvRecipient, "El sobre no está dirigido a este nodo.");
+            }
+
+            warnings?.Add("El destinatario declarado en el sobre no coincide con este nodo; se intentó abrir de todos modos.");
         }
 
-        var nonce = Decode(fields.NonceBase64 ?? throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no trae nonceBase64."));
+        var nonce = Decode(fields.NonceBase64 is { Length: > 0 } n ? n : throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no trae nonceBase64."));
         byte[] tag;
-        if (fields.TagBase64 is { } tagText)
+        if (fields.TagBase64 is { Length: > 0 } tagText)
         {
             tag = Decode(tagText);
         }
@@ -101,23 +138,40 @@ public static class ResultEnvelopeOpener
             throw new ProtocolException(ErrorCodes.EnvDecrypt, "Nonce o etiqueta con longitud inválida.");
         }
 
+        var wrapped = Decode(fields.WrappedKeyBase64 is { Length: > 0 } w ? w : throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no trae wrappedKeyBase64."));
         byte[]? cek = null;
         try
         {
-            cek = identity.PrivateKey.Decrypt(Decode(fields.WrappedKeyBase64
-                ?? throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no trae wrappedKeyBase64.")), RSAEncryptionPadding.OaepSHA256);
-            if (cek.Length != ProtocolConstants.EnvelopeKeyBytes)
+            cek = UnwrapKey(identity, wrapped, mode, warnings);
+            var validLength = cek.Length == ProtocolConstants.EnvelopeKeyBytes || (mode.IsRelaxed() && cek.Length is 16 or 24);
+            if (!validLength)
             {
                 throw new ProtocolException(ErrorCodes.EnvDecrypt, "La clave del sobre no mide 32 bytes.");
             }
 
+            if (cek.Length != ProtocolConstants.EnvelopeKeyBytes)
+            {
+                warnings?.Add($"El sobre usa AES-{cek.Length * 8}-GCM en lugar de AES-256-GCM.");
+            }
+
+            var candidates = aadCandidates.Where(a => !string.IsNullOrEmpty(a)).Select(a => a!).Distinct(StringComparer.Ordinal).ToList();
+            if (mode.IsRelaxed())
+            {
+                candidates.Add(string.Empty);
+            }
+
             using var aes = new AesGcm(cek, ProtocolConstants.EnvelopeTagBytes);
             var plaintext = new byte[ciphertext.Length];
-            foreach (var aad in aadCandidates.Where(a => !string.IsNullOrEmpty(a)).Distinct(StringComparer.Ordinal))
+            foreach (var aad in candidates)
             {
                 try
                 {
-                    aes.Decrypt(nonce, ciphertext, tag, plaintext, Encoding.UTF8.GetBytes(aad!));
+                    aes.Decrypt(nonce, ciphertext, tag, plaintext, aad.Length == 0 ? null : Encoding.UTF8.GetBytes(aad));
+                    if (aad.Length == 0)
+                    {
+                        warnings?.Add("El sobre se abrió sin AAD (el estándar pide el requestId o packetId).");
+                    }
+
                     return plaintext;
                 }
                 catch (AuthenticationTagMismatchException)
@@ -126,11 +180,11 @@ public static class ResultEnvelopeOpener
                 }
             }
 
-            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El resultado no se pudo abrir con ningún AAD esperado (packetId del resultado, requestId o packetId de origen).");
+            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no se pudo abrir con ningún AAD esperado (packetId del resultado, requestId o packetId de origen).");
         }
         catch (CryptographicException ex)
         {
-            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre del resultado no se pudo abrir.", ex);
+            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre no se pudo abrir.", ex);
         }
         finally
         {
@@ -141,8 +195,39 @@ public static class ResultEnvelopeOpener
         }
     }
 
+    /// <summary>RSA-OAEP-SHA256; en modos relajados también OAEP-SHA1 y, en Demostración, PKCS#1 v1.5.</summary>
+    private static byte[] UnwrapKey(NodeIdentity identity, byte[] wrapped, SecurityMode mode, ICollection<string>? warnings)
+    {
+        try
+        {
+            return identity.PrivateKey.Decrypt(wrapped, RSAEncryptionPadding.OaepSHA256);
+        }
+        catch (CryptographicException) when (mode.IsRelaxed())
+        {
+            // Probar los rellenos alternos.
+        }
+
+        try
+        {
+            var cek = identity.PrivateKey.Decrypt(wrapped, RSAEncryptionPadding.OaepSHA1);
+            warnings?.Add("La clave del sobre venía con RSA-OAEP-SHA1 (el estándar pide OAEP-SHA256).");
+            return cek;
+        }
+        catch (CryptographicException) when (mode.IsDemo())
+        {
+            var cek = identity.PrivateKey.Decrypt(wrapped, RSAEncryptionPadding.Pkcs1);
+            warnings?.Add("La clave del sobre venía con RSA PKCS#1 v1.5 (inseguro; el estándar pide OAEP-SHA256).");
+            return cek;
+        }
+    }
+
     private static byte[] Decode(string base64)
     {
+        if (string.IsNullOrEmpty(base64))
+        {
+            throw new ProtocolException(ErrorCodes.EnvDecrypt, "El sobre tiene un campo Base64 vacío.");
+        }
+
         try
         {
             return Convert.FromBase64String(base64);
@@ -167,6 +252,31 @@ public readonly record struct EnvelopeFields(
     public static EnvelopeFields From(CcEnvelope e) =>
         new(e.Envelope, e.RecipientNode, e.RecipientThumbprintSha256, e.WrappedKeyBase64, e.NonceBase64,
             string.IsNullOrEmpty(e.TagBase64) ? null : e.TagBase64, e.CiphertextBase64);
+
+    /// <summary>Lee los campos sin distinguir mayúsculas en los nombres (variantes de otros equipos).</summary>
+    public static EnvelopeFields FromLoose(JsonElement root)
+    {
+        string? S(string name)
+        {
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            foreach (var p in root.EnumerateObject())
+            {
+                if (p.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+                {
+                    return p.Value.GetString();
+                }
+            }
+
+            return null;
+        }
+
+        return new(S("envelope"), S("recipientNode"), S("recipientThumbprintSha256"), S("wrappedKeyBase64") ?? S("wrappedKey") ?? S("encryptedKey"),
+            S("nonceBase64") ?? S("nonce") ?? S("iv"), S("tagBase64") ?? S("tag"), S("ciphertextBase64") ?? S("ciphertext"));
+    }
 
     public static EnvelopeFields From(JsonElement root)
     {
