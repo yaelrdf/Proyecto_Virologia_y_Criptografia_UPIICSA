@@ -1,0 +1,21 @@
+@* ADR 0018: lo que se aceptó gracias al modo Tolerante o Demostración. *@
+@if (Items is { Count: > 0 })
+{
+    <div class="alerta warn" role="status">
+        <b>⚠ Aceptado con advertencias (modo @Node.Mode.DisplayName())</b>
+        <ul style="margin:6px 0 0 18px">
+            @foreach (var w in Items.Distinct())
+            {
+                <li>@w</li>
+            }
+        </ul>
+    </div>
+}
+
+@code {
+    [Inject]
+    private NodeContext Node { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyCollection<string>? Items { get; set; }
+}

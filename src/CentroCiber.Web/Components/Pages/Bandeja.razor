@@ -69,6 +69,19 @@
                         <tr><th>Algoritmo</th><td>@manifest.AlgorithmId · @manifest.AlgorithmCode (@manifest.AlgorithmName) · @manifest.Operation — @manifest.OperationName</td></tr>
                         <tr><th>Original</th><td>@manifest.OriginalFileName · @manifest.ContentType · @manifest.OriginalSizeBytes bytes · modo @manifest.PayloadMode</td></tr>
                         <tr><th>packetId / fecha</th><td class="mono">@manifest.PacketId · @manifest.TimestampUtc</td></tr>
+                        @if (warnings.Count > 0)
+                        {
+                            <tr><th>Advertencias</th><td>
+                                <span class="badge warn">ADR 0018 · modo relajado</span>
+                                <ul style="margin:6px 0 0 18px">
+                                    @foreach (var w in warnings)
+                                    {
+                                        <li class="paso-warn">⚠ @w</li>
+                                    }
+                                </ul>
+                                <span class="hint">Se aceptó gracias al modo de Ajustes; en Estricto se habría rechazado o no cumple el estándar. Avísale al equipo remitente.</span>
+                            </td></tr>
+                        }
                         @if (omitted.Count > 0)
                         {
                             <tr><th>Campos omitidos</th><td><span class="badge warn">ADR 0016</span> El remitente no envió: <span class="mono">@string.Join(", ", omitted)</span>. Se aceptó; avísale que §9.5 pide enviarlos.</td></tr>
@@ -179,6 +192,7 @@
     private int? decryptedId;
     private bool readable;
     private IReadOnlyList<string> omitted = [];
+    private IReadOnlyList<string> warnings = [];
     private bool isResultForMe;
     private bool showManifest;
     private bool autoAccept;
@@ -240,6 +254,7 @@
         secrets = [];
         showManifest = false;
         omitted = [];
+        warnings = ReadWarnings(r.WarningsJson);
         zip = await Inbox.ReadZipAsync(r);
         if (zip is null)
         {
@@ -253,10 +268,16 @@
             data = v.Data;
             var isPackage = manifest.PacketType == ProtocolConstants.PacketTypePackage;
             readable = isPackage && ReadableCodes.Contains(manifest.AlgorithmCode);
+            var envelopeInData = CentroCiber.Crypto.Envelope.ResultEnvelopeOpener.TryParseEnvelopeInData(data, out var env);
             isResultForMe = !isPackage && (manifest.ResultEnvelope?.RecipientThumbprintSha256 == Node.Identity.Thumbprint
-                || (CentroCiber.Crypto.Envelope.ResultEnvelopeOpener.TryParseEnvelopeInData(data, out var env)
-                    && (env.RecipientThumbprint is null || env.RecipientThumbprint == Node.Identity.Thumbprint)));
+                || (envelopeInData && (env.RecipientThumbprint is null || env.RecipientThumbprint == Node.Identity.Thumbprint))
+                || (Node.Mode.IsRelaxed() && manifest.ResultEnvelope is { } re && string.IsNullOrEmpty(re.RecipientThumbprintSha256))
+                || (Node.Mode.IsDemo() && manifest.ResultEnvelope is null && !envelopeInData));
             omitted = v.OmittedFields ?? [];
+            if (v.Warnings is { Count: > 0 } current)
+            {
+                warnings = warnings.Union(current).ToList();
+            }
             if (isPackage && !readable && AlgorithmCatalog.ByCode(manifest.AlgorithmCode) is { } info)
             {
                 (profile, _) = await Profiles.GetAsync(info.Code);
@@ -354,7 +375,9 @@
     {
         try
         {
-            decrypted = await Library.OpenResultAsync(zip!);
+            IReadOnlyList<string> openWarnings;
+            (decrypted, openWarnings) = await Library.OpenResultWithWarningsAsync(zip!);
+            warnings = warnings.Union(openWarnings).ToList();
             if (selected!.PackageId is { } pid)
             {
                 decryptedId = pid;
@@ -374,4 +397,21 @@
     }
 
     public void Dispose() => Hub.Published -= OnEvent;
+
+    private static IReadOnlyList<string> ReadWarnings(string? json)
+    {
+        if (string.IsNullOrEmpty(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<List<string>>(json) ?? [];
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return [];
+        }
+    }
 }

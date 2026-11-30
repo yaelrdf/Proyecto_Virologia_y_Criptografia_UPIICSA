@@ -4,6 +4,7 @@
 @inject Microsoft.Extensions.Configuration.IConfiguration Configuration
 @inject NodeDirectory Directory
 @inject AuditService Audit
+@inject NotificationHub Hub
 
 <PageTitle>Ajustes · Atalaya</PageTitle>
 <h1>Ajustes</h1>
@@ -11,6 +12,56 @@
 
 @if (s is not null)
 {
+    <div class="card">
+        <h2 style="margin-top:0">Seguridad y compatibilidad</h2>
+        <p class="hint">Qué acepta este nodo de los demás equipos. Lo que EQ08 envía siempre cumple el Estándar v2.0. Los cambios surten efecto al guardar, sin reiniciar.</p>
+        <div class="modos" role="radiogroup" aria-label="Modo de seguridad">
+            @foreach (var m in Modes)
+            {
+                <label class="modo @(mode == m ? "activo" : "")">
+                    <input type="radio" name="modo" checked="@(mode == m)" @onchange="() => SelectMode(m)" />
+                    <b>@m.DisplayName()</b>
+                    <span class="hint">@Describe(m)</span>
+                </label>
+            }
+        </div>
+        @if (mode != SecurityMode.Strict)
+        {
+            <div class="alerta warn">
+                Modo @mode.DisplayName(): pensado para la demostración con equipos que no implementaron todas las protecciones. Lo que se acepte
+                gracias a este modo queda marcado con ⚠ en la Bandeja, Solicitudes, Consultas y la bitácora. No lo uses fuera de la LAN del laboratorio.
+            </div>
+        }
+        @if (pendingStrict)
+        {
+            <div class="alerta warn">
+                En Estricto se rechazarán los paquetes y peticiones de los equipos que no cumplan el estándar.
+                <label class="hint"><input type="checkbox" @bind="confirmStrict" /> Entendido</label>
+            </div>
+        }
+        <div class="tabla"><table>
+            <thead><tr><th>Qué</th><th>Estricto</th><th>Tolerante</th><th>Demostración</th></tr></thead>
+            <tbody>
+                <tr><td>Campos vacíos u omitidos (huella, certificado, firma, ids, fecha)</td><td>Rechaza</td><td>Completa y avisa</td><td>Completa y avisa</td></tr>
+                <tr><td>Formatos alternos (mayúsculas, snake_case, Base64, otra fecha)</td><td>Rechaza</td><td>Normaliza</td><td>Normaliza</td></tr>
+                <tr><td>Firma, hash o huella presentes e incorrectos</td><td>Rechaza</td><td>Rechaza</td><td>⚠ Acepta</td></tr>
+                <tr><td>Sobres no estándar (OAEP-SHA1, sin AAD, etiqueta pegada)</td><td>Rechaza</td><td>Acepta</td><td>Acepta</td></tr>
+                <tr><td>Secretos o resultados sin cifrar</td><td>Rechaza</td><td>Rechaza</td><td>⚠ Acepta</td></tr>
+                <tr><td>Ventana de <code>timestampUtc</code></td><td>±10 min</td><td>±24 h</td><td>Sin límite</td></tr>
+                <tr><td>Paquete o petición repetidos</td><td>Rechaza</td><td>Rechaza</td><td>⚠ Acepta</td></tr>
+                <tr><td>Reintentos y respaldo HTTP / puerto 50xx</td><td>No</td><td>Sí</td><td>Sí</td></tr>
+                <tr><td>Tamaño, zip-bomb y zip cifrado</td><td colspan="3">Siempre se rechazan (no se relajan)</td></tr>
+            </tbody>
+        </table></div>
+        @{ var t = TimeoutProfile.For(mode); }
+        <p class="hint">
+            Tiempos de @mode.DisplayName(): tope síncrono @Seconds(t.SyncLimit) · espera de trabajos remotos @Seconds(t.RemoteJobWait) ·
+            HTTP a otros nodos @Seconds(t.HttpTimeout) · verificación @Seconds(t.VerifyTimeout) · escaneo @Seconds(t.ScanAttempt) por intento ·
+            fuera de línea tras @Seconds(t.OfflineAfter) · retención de resultados @Seconds(t.JobRetention) ·
+            reintentos @(t.RetryDelays.Count == 0 ? "ninguno" : string.Join(", ", t.RetryDelays.Select(Seconds))).
+        </p>
+        <button class="btn" disabled="@(pendingStrict && !confirmStrict)" @onclick="SaveAsync">Guardar</button>
+    </div>
     <div class="grid">
         <div class="card">
             <h2 style="margin-top:0">Variantes habilitadas</h2>
@@ -38,7 +89,7 @@
             <h2>Límites (estándar v2.0)</h2>
             <ul>
                 <li>Paquete y cuerpo: 50 MB; descomprimido: 200 MB; razón ≤ 100:1</li>
-                <li>Ventana de tiempo: ±10 min · tope síncrono: @Node.Options.SyncTimeoutSeconds s · retención de trabajos: 1 h</li>
+                <li>Modo actual: <b>@Node.Mode.DisplayName()</b> (ver «Seguridad y compatibilidad»)</li>
                 <li>Peticiones <code>/api/crypto/*</code> simultáneas: @Node.Options.MaxConcurrentCryptoRequests</li>
                 <li>Carpeta de datos: <span class="mono">@Node.DataPath</span></li>
             </ul>
@@ -67,10 +118,32 @@
     private bool confirmRegenerate;
     private string? message;
     private IReadOnlyList<AuditLogEntity> log = [];
+    private static readonly SecurityMode[] Modes = [SecurityMode.Strict, SecurityMode.Tolerant, SecurityMode.Demo];
+    private SecurityMode mode;
+    private bool pendingStrict;
+    private bool confirmStrict;
+
+    private static string Describe(SecurityMode m) => m switch
+    {
+        SecurityMode.Strict => "Estándar v2.0 al pie de la letra.",
+        SecurityMode.Tolerant => "Acepta campos vacíos y formatos alternos; rechaza firmas, hashes y huellas incorrectos.",
+        _ => "Acepta todo lo legible; lo que falle se marca como advertencia. Máxima compatibilidad.",
+    };
+
+    private static string Seconds(TimeSpan t) => t.TotalHours >= 1 ? $"{t.TotalHours:0.#} h"
+        : t.TotalMinutes >= 1 ? $"{t.TotalMinutes:0.#} min" : $"{t.TotalSeconds:0.#} s";
+
+    private void SelectMode(SecurityMode m)
+    {
+        mode = m;
+        pendingStrict = m == SecurityMode.Strict && Node.Mode != SecurityMode.Strict;
+        confirmStrict = false;
+    }
 
     protected override async Task OnInitializedAsync()
     {
         s = await Settings.GetAsync();
+        mode = Node.Mode;
         variants = (await Settings.EnabledVariantsAsync()).ToHashSet();
         log = await Audit.RecentAsync(20);
     }
@@ -90,7 +163,16 @@
     private async Task SaveAsync()
     {
         s!.EnabledVariants = string.Join(',', AllVariants.Where(variants.Contains));
+        var changed = s.SecurityMode != (int)mode;
+        s.SecurityMode = (int)mode;
         await Settings.SaveAsync(s);
+        pendingStrict = false;
+        if (changed)
+        {
+            await Audit.LogAsync("settings.security-mode", Node.NodeId, null, mode.DisplayName());
+            Hub.Publish(new NodeEvent(NodeEventKind.SecurityModeChanged, $"Modo de seguridad: {mode.DisplayName()}.", Node.Clock.GetUtcNow(), Node.NodeId));
+        }
+
         message = "Ajustes guardados.";
     }
 

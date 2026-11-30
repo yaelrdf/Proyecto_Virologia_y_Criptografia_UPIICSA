@@ -107,7 +107,9 @@
     private async Task VerifyAsync(NodeEntity n)
     {
         var v = await Directory.VerifyAsync(n.NodeId);
-        (message, messageOk) = v?.LastError is { } err ? (err, false) : ($"{n.NodeId} verificado.", true);
+        (message, messageOk) = v?.LastError is { } err
+            ? (err, err.StartsWith('⚠') && v.TrustState != TrustStates.Invalid)
+            : ($"{n.NodeId} verificado.", true);
         await LoadAsync();
     }
 

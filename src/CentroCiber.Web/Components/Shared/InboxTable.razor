@@ -64,6 +64,7 @@
     {
         ValidationLabels.SignatureOk => "ok",
         ValidationLabels.Unconfirmed => "warn",
+        _ when label.StartsWith(ValidationLabels.WithWarnings, StringComparison.Ordinal) => "warn",
         _ => "error",
     };
 }

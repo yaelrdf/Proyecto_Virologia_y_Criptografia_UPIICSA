@@ -66,6 +66,7 @@
 {
     <div class="card">
         <div class="alerta ok">@outcome.Summary</div>
+        <WarningList Items="outcome.Result.Warnings" />
         @if (outcome.Stored is { } s)
         {
             <p>Archivo: <b class="mono">@s.FileName</b> · productor <b>@s.ProducerNode</b></p>

@@ -60,6 +60,53 @@ public class AlgorithmFormTests : BunitContext
 
 public class InboxAndNodeTableTests : BunitContext
 {
+    private static readonly NodeIdentity Identity = NodeIdentity.Create(8, TimeProvider.System);
+    private readonly NodeContext context;
+
+    public InboxAndNodeTableTests()
+    {
+        context = new NodeContext(new NodeOptions(), Identity, Path.Combine(Path.GetTempPath(), "cc-bunit"), httpsActive: false, TimeProvider.System);
+        Services.AddSingleton(context);
+    }
+
+    [Fact] // ADR 0018: «⚠ Con advertencias (N)» se muestra en ámbar
+    public void Inbox_warning_label_is_amber()
+    {
+        var cut = Render<InboxTable>(p => p.Add(x => x.Items, [Row(ValidationLabels.WithWarnings + " (3)")]));
+        cut.Find("span.badge.warn").TextContent.ShouldBe("⚠ Con advertencias (3)");
+    }
+
+    [Theory] // ADR 0018: solo Demostración ofrece confirmar un nodo cuya verificación falló
+    [InlineData(SecurityMode.Strict, false)]
+    [InlineData(SecurityMode.Demo, true)]
+    public void Node_table_offers_confirm_without_thumbprint_only_in_demo(SecurityMode mode, bool offered)
+    {
+        context.Security.Current = mode;
+        var node = new NodeEntity
+        {
+            NodeId = "EQ04",
+            TeamNumber = 4,
+            Ip = "192.168.1.24",
+            HttpPort = 5004,
+            Source = "manual",
+            Status = "online",
+            TrustState = TrustStates.Invalid,
+            Algorithms = "DES",
+        };
+        var cut = Render<NodeTable>(p => p.Add(x => x.Items, [node]));
+        cut.FindAll("button").Any(b => b.TextContent.StartsWith("Confirmar sin huella", StringComparison.Ordinal)).ShouldBe(offered);
+    }
+
+    [Fact] // ADR 0018: lista de advertencias
+    public void Warning_list_renders_items_once()
+    {
+        context.Security.Current = SecurityMode.Tolerant;
+        var cut = Render<WarningList>(p => p.Add(x => x.Items, ["Sin firma.", "Sin firma.", "Huella en minúsculas."]));
+        cut.FindAll("li").Count.ShouldBe(2);
+        cut.Markup.ShouldContain("modo Tolerante");
+        Render<WarningList>(p => p.Add(x => x.Items, Array.Empty<string>())).Markup.Trim().ShouldBeEmpty();
+    }
+
     private static InboxRequestEntity Row(string validation, string status = RequestStates.Pending, bool sample = false) => new()
     {
         Id = 7,
@@ -146,6 +193,15 @@ public sealed class StatusAndToastTests : BunitContext
         cut.Markup.ShouldContain("5008");
         cut.Markup.ShouldContain("5108");
         cut.Markup.ShouldContain("Oyente UDP inactivo");
+        cut.Find("a.badge.ok").TextContent.Trim().ShouldBe("Modo: Estricto");
+    }
+
+    [Fact] // ADR 0018: la barra de estado avisa del modo relajado
+    public void Status_bar_shows_relaxed_mode_badge()
+    {
+        Services.GetRequiredService<NodeContext>().Security.Current = SecurityMode.Demo;
+        var cut = Render<StatusBar>();
+        cut.Find("a.badge.warn").TextContent.Trim().ShouldBe("Modo: Demostración ⚠");
     }
 
     [Fact] // Plan §5: notificaciones en tiempo real
