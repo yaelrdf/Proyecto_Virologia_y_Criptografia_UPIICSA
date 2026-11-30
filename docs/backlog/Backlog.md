@@ -130,6 +130,19 @@ Estados: ⬜ Pendiente · 🟨 En curso · ✅ Hecha (verificada en Linux) · �
 | H11.6 | Release 1.1.0: versión, CHANGELOG, workflow `release.yml` y tag `v1.1.0` | Ejecución del workflow en GitHub Actions | — | ✅ |
 | H11.7 | Prueba real EQ08 ↔ EQ06 en la LAN | Matriz de interoperabilidad | §16.3 | 🖐 |
 
+## E12 — Modos de seguridad y release 1.2.0
+
+| ID | Historia | Prueba de aceptación | Estándar | Estado |
+| --- | --- | --- | --- | --- |
+| H12.1 | Ningún campo vacío o nulo provoca `500 E-INTERNAL` | `SecurityModeCryptoTests.Null_envelope_fields_give_protocol_error`, `SecurityModeApiTests.Empty_envelope_fields_never_500`, `Garbage_request_never_500`, `SecurityModeMatrixTests.Garbage_manifest_never_throws_unhandled` | §14 | ✅ |
+| H12.2 | Modo de seguridad en Ajustes (Estricto, Tolerante, Demostración) que cambia sin reiniciar; insignia en la barra de estado | `SecurityModeApiTests.Switching_mode_at_runtime`, `Fresh_install_defaults_to_demo`, bUnit `Status_bar_shows_relaxed_mode_badge` | ADR 0018 | ✅ |
+| H12.3 | Recepción relajada de paquetes (§13.1) según la matriz | `SecurityModeMatrixTests` (30 casos) | §13.1, ADR 0018 | ✅ |
+| H12.4 | Peticiones `/api/crypto/*` relajadas: sin firma ni certificado, secretos no estándar o en claro, `inverse` en claro | `SecurityModeApiTests` | §13.2, ADR 0018 | ✅ |
+| H12.5 | Delegar a dueños «descuidados» y abrir sus resultados | `DelegationModeTests.Round_trip_with_sloppy_owner` (12 casos) | §11, ADR 0018 | ✅ |
+| H12.6 | Tiempos extendidos, reintentos, respaldo HTTP y puerto alterno | `SecurityModeCryptoTests.Timeout_profiles_only_grow`, `DelegationModeTests.Transient_busy_owner_is_retried_when_relaxed` | §5, §6, §10.7 | ✅ |
+| H12.7 | Advertencias visibles en la Bandeja, Solicitudes, Operar, Consultas, la bitácora y `X-CC-Warnings` | bUnit `Inbox_warning_label_is_amber`, `Warning_list_renders_items_once`, `SecurityModeApiTests.Inbox_accepts_bare_package_when_relaxed`, recorrido con Playwright | §15 | ✅ |
+| H12.8 | Demostración con todos los equipos en modo Demostración | Matriz de interoperabilidad | §16.3 | 🖐 |
+
 ## Verificación manual pendiente (🖐)
 
 No se puede verificar en el entorno de desarrollo en la nube (Linux, sin Windows real, sin LAN real y sin los nodos de otros equipos). Las pruebas automáticas de Windows las corre la CI (`windows-latest`); las siguientes debe hacerlas el equipo:
@@ -140,6 +153,7 @@ No se puede verificar en el entorno de desarrollo en la nube (Linux, sin Windows
 - **H9.7**: otro equipo valida `vectores/EQ08/`.
 - **H9.8**: una persona ajena instala el nodo con el [manual](../manuales/Manual_Instalacion_Configuracion.md).
 - **H11.7**: prueba real con RelayCryptoNode (EQ06), según [RelayCryptoNode.md](../interoperabilidad/RelayCryptoNode.md) §3.
+- **H12.8**: demostración con todos los equipos en modo Demostración, anotando en la [matriz](../interoperabilidad/Matriz.md) qué advertencias aparecen con cada uno; las variantes solo se probaron contra el `MockNode`.
 
 ## Pendientes e interpretaciones
 

@@ -4,6 +4,47 @@ Todos los cambios relevantes del nodo EQ08 se documentan aquí. El formato sigue
 
 ## [Sin publicar]
 
+## [1.2.0] — 2026-11-30
+
+### Modos de seguridad para la demostración con todos los equipos
+
+Detalle en el [ADR 0018](docs/arquitectura/decisiones/0018-security-modes.md) y en [`docs/interoperabilidad/Modos.md`](docs/interoperabilidad/Modos.md).
+
+#### Agregado
+
+- **Ajustes → Seguridad y compatibilidad** con tres modos: **Estricto**, **Tolerante** y **Demostración** (el modo por omisión).
+  - Se cambia sin reiniciar o con `CC_Node__SecurityMode`.
+  - La barra de estado muestra el modo vigente.
+- **Recepción relajada** (§13.1 y §13.2):
+  - acepta huella, certificado, firma, ids o fecha vacíos u omitidos;
+  - normaliza formatos alternos: mayúsculas, `snake_case`, Base64, otras fechas, «Equipo 5» → `EQ05`;
+  - acepta sobres no estándar: OAEP-SHA1, sin AAD, etiqueta pegada.
+  - **Solo en Demostración:** firmas, hashes o huellas incorrectos, duplicados, secretos en claro y resultados sin cifrar, todo como advertencia.
+- **Advertencias visibles:**
+  - en la Bandeja y Solicitudes, la etiqueta «⚠ Con advertencias (N)» y el detalle;
+  - en Operar y Consultas, la lista de advertencias;
+  - en la bitácora, el evento `api.warning`;
+  - en la respuesta de la API, el encabezado `X-CC-Warnings`.
+- **Conectividad en los modos relajados:**
+  - tiempos extendidos (tope síncrono, espera de trabajos, HTTP, verificación, escaneo, fuera de línea y retención);
+  - reintentos con espera (1 s, 3 s y 7 s, o `Retry-After`);
+  - respaldo de HTTPS a HTTP y al puerto `5000+n`;
+  - sondeo de nodos fuera de línea;
+  - lectura tolerante de `/api/status`, `202`, `/api/jobs` y anuncios UDP.
+- **Demostración:** se puede confirmar por IP un nodo sin certificado. EQ08 nunca le envía secretos.
+- **`MockNode`:** `--no-cert`, `--no-signature`, `--lowercase-hashes`, `--bad-timestamp`, `--empty-thumbprint`, `--oaep-sha1`, `--plain-result`, `--fail-first N` y `--slow-ms X`.
+- **Migración `AddSecurityModes`:** columnas `Settings.SecurityMode` y `Requests.WarningsJson`.
+
+#### Corregido
+
+- Un campo vacío o nulo en un sobre, certificado, firma o manifiesto ya no produce un `500 E-INTERNAL`: responde con su código `E-*`, **en todos los modos**.
+- El nombre de archivo de un paquete con el hash vacío o un código con caracteres raros ya no provoca un error.
+
+#### Seguridad
+
+- Los límites de tamaño, zip-bomb y zip cifrado, la lectura del zip en memoria y los nombres de archivo locales (UUID) **no se relajan en ningún modo**.
+- Lo que EQ08 envía sigue cumpliendo el estándar al pie de la letra.
+
 ## [1.1.0] — 2026-11-27
 
 ### Compatibilidad con RelayCryptoNode (EQ06)

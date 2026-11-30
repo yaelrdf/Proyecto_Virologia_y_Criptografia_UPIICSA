@@ -21,3 +21,4 @@ Cada decisión importante, o cada interpretación de algo ambiguo en el estánda
 | [0015](0015-forward-keeps-aad-packetid.md) | Al reenviar AESGCM y CHACHA20 se conserva el `packetId` | **Propuesta** |
 | [0016](0016-informational-fields-defaults.md) | Solo los campos firmados son obligatorios al recibir | **Propuesta** |
 | [0017](0017-tolerant-result-envelope.md) | Apertura tolerante de resultados (`resultEnvelope`) | **Propuesta** |
+| [0018](0018-security-modes.md) | Modos de seguridad: Estricto, Tolerante y Demostración | Aceptada |

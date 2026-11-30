@@ -8,6 +8,7 @@ La API implementa la sección 10 del [Estándar v2.0](../estandar/Estandar_Comun
 - **Errores:** `application/problem+json` con un `code` del Anexo B (ver la tabla al final).
 - **Cuerpo máximo:** 50 MB.
 - La API responde a cualquier IP de la LAN; la interfaz web, solo a IP privadas o de loopback.
+- **Modo de seguridad** (desde 1.2.0, [ADR 0018](../arquitectura/decisiones/0018-security-modes.md)): lo descrito aquí es el modo **Estricto**. En **Tolerante** y **Demostración** las mismas rutas aceptan peticiones y paquetes incompletos o con otros formatos (ver la sección «Modos de seguridad» al final).
 
 En los ejemplos, `N=http://192.168.1.14:5008`.
 
@@ -18,7 +19,7 @@ curl -s $N/api/status
 ```
 
 ```json
-{"nodeId":"EQ08","teamNumber":8,"protocolVersion":"2.0","status":"online","acceptingPackages":true,"httpPort":5008,"httpsPort":5108,"algorithms":[{"algorithmId":15,"algorithmCode":"HASHSHA"},{"algorithmId":16,"algorithmCode":"HMACSHA256"}],"certificateThumbprintSha256":"0D54684120B1FB5FC08C606ABB27B0AD7DE000D65C7B19F5EE472148CA423EDF","serverTimeUtc":"2026-11-26T18:31:19Z","supportedProtocolVersions":["2.0"],"nodeVersion":"1.1.0"}
+{"nodeId":"EQ08","teamNumber":8,"protocolVersion":"2.0","status":"online","acceptingPackages":true,"httpPort":5008,"httpsPort":5108,"algorithms":[{"algorithmId":15,"algorithmCode":"HASHSHA"},{"algorithmId":16,"algorithmCode":"HMACSHA256"}],"certificateThumbprintSha256":"0D54684120B1FB5FC08C606ABB27B0AD7DE000D65C7B19F5EE472148CA423EDF","serverTimeUtc":"2026-11-26T18:31:19Z","supportedProtocolVersions":["2.0"],"nodeVersion":"1.2.0"}
 ```
 
 `supportedProtocolVersions` y `nodeVersion` son extensiones desde la versión 1.1.0. Los nodos que no las conocen las ignoran (§9.5); RelayCryptoNode (EQ06) publica un campo equivalente.
@@ -156,3 +157,22 @@ Los resultados se conservan al menos 1 h. Si el `jobId` no existe o expiró, o s
 | `E-KEY-FORBIDDEN` | 403 | No (EQ08 no guarda llaves) |
 | `E-VERIFY-FAILED` | 422 | No: `valid:false` va en `verification` ([ADR 0008](../arquitectura/decisiones/0008-verify-failed.md)) |
 | `E-TIMEOUT` | 504 | No: EQ08 siempre crea un trabajo asíncrono |
+
+## Modos de seguridad
+
+| Comportamiento | Estricto | Tolerante | Demostración |
+| --- | --- | --- | --- |
+| `requestSignature` y `requesterCertificate` | obligatorias | opcionales (se toma el certificado de Nodos si existe) | opcionales |
+| Campos de `request` faltantes (`requestId`, `requesterNode`, `targetNode`, `timestampUtc`, `operation`, `payloadMode`) | `E-REQUEST` | se completan (`requesterNode` de `X-CC-Node` o del certificado) | igual |
+| Firma inválida | `E-REQUEST-SIGNATURE` | `E-REQUEST-SIGNATURE` (PKCS#1 v1.5 se acepta con ⚠) | ⚠ |
+| `secrets` con OAEP-SHA1, sin AAD o con la etiqueta pegada | `E-ENV-DECRYPT` | se abre | se abre |
+| `secrets` en claro (objeto JSON) | `E-REQUEST` | `E-ENV-DECRYPT` | se acepta ⚠ |
+| `inverse` sin certificado del solicitante | `E-REQUEST` | `E-CERT` | `result` **sin cifrar** (`resultEnvelope: null`) |
+| `timestampUtc` | ±10 min | ±24 h | sin límite |
+| `requestId` / `packetId` repetido | `E-DUPLICATE` | `E-DUPLICATE` | ⚠ |
+| Bandeja `/api/requests/receive` | §13.1 completo | ver la matriz del ADR 0018 | ver la matriz del ADR 0018 |
+| Tope síncrono antes de `202` | 30 s | 60 s | 120 s |
+
+- **Advertencias:** si una respuesta se aceptó con advertencias, lleva el encabezado `X-CC-Warnings: <n>`, solo con el número. El detalle queda en la bitácora del nodo (`api.warning`, visible en Ajustes).
+- **Sin errores internos por campos vacíos:** en todos los modos, un campo vacío o nulo responde con su código `E-*` (`4xx`), nunca con `500`.
+

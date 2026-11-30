@@ -55,7 +55,8 @@ La publicación la hace el workflow [`release.yml`](.github/workflows/release.ym
 
 | Versión | Rama | Novedades |
 | --- | --- | --- |
-| **1.1.0** | `release/v1.1-relay-compat` | Panel de pruebas (Enviar y Bandeja), diagnóstico de rechazos, tolerancia a manifiestos y resultados de otros equipos, y compatibilidad revisada con [RelayCryptoNode (EQ06)](docs/interoperabilidad/RelayCryptoNode.md) |
+| **1.2.0** | `release/v1.2-relaxed-mode` | Modos de seguridad **Estricto / Tolerante / Demostración** para la demostración con equipos que no implementaron todas las protecciones, tiempos extendidos y reintentos ([ADR 0018](docs/arquitectura/decisiones/0018-security-modes.md)) |
+| 1.1.0 | `release/v1.1-relay-compat` | Panel de pruebas (Enviar y Bandeja), diagnóstico de rechazos, tolerancia a manifiestos y resultados de otros equipos, y compatibilidad revisada con [RelayCryptoNode (EQ06)](docs/interoperabilidad/RelayCryptoNode.md) |
 | 1.0.0 | `claude/blissful-thompson-nc8dgj` | Las 9 fases del plan |
 
 ## Requisitos
@@ -116,7 +117,8 @@ Toda la configuración de `appsettings.json` (sección `Node`) se puede cambiar 
 | `CC_Node__DataPath` | `data` | Carpeta de BD, PFX y paquetes |
 | `CC_Node__AdvertisedIp` | detectada | IP anunciada y usada en `sourceIp` |
 | `CC_Node__UiLanOnly` | `true` | Limitar la interfaz a IP privadas o de loopback |
-| `CC_Node__SyncTimeoutSeconds` | `30` | Tope síncrono antes de responder `202` |
+| `CC_Node__SecurityMode` | vacío (= lo guardado en Ajustes; una instalación nueva usa `Demo`) | Fija el modo de seguridad al arrancar: `Strict`, `Tolerant` o `Demo` ([ADR 0018](docs/arquitectura/decisiones/0018-security-modes.md)) |
+| `CC_Node__SyncTimeoutSeconds` | `30` | Tope síncrono antes de responder `202` (en los modos relajados se usa el mayor entre este y el del modo) |
 | `CC_Node__MaxConcurrentCryptoRequests` | `10` | Límite de `/api/crypto/*` simultáneas (`E-BUSY`) |
 | `CC_Node__Discovery__Enabled` | `true` | Anuncio y oyente UDP |
 | `CC_Node__Discovery__ListenPort` | `5099` | Puerto UDP |

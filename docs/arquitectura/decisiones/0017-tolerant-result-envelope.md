@@ -26,6 +26,8 @@ Esto se sabe por la lectura de su código como referencia; no se copió nada, po
 
 EQ08 sigue **enviando** sus resultados según §8.3. El `MockNode` puede imitar las variantes (`--omit-nulls --envelope-in-data --append-tag`) para pruebas.
 
+> **Actualización (1.2.0):** lo anterior describe el modo **Estricto**. En los modos Tolerante y Demostración del [ADR 0018](0018-security-modes.md) también se aceptan OAEP-SHA1, AAD vacío, destinatario vacío y AES-128/192; en Demostración, además, resultados en claro.
+
 ## Consecuencias
 
 - EQ08 abre los resultados de EQ01 y de cualquier nodo que siga §8.3.

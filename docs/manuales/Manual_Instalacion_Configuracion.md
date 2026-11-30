@@ -179,6 +179,24 @@ export CC_Node__AdvertisedIp=192.168.1.14     # forzar la IP anunciada si hay va
 export CC_Node__DataPath=/srv/atalaya/data    # otra carpeta de datos
 ```
 
+### Modo de seguridad (desde 1.2.0)
+
+En **Ajustes → Seguridad y compatibilidad** se elige qué acepta EQ08 de los demás equipos ([ADR 0018](../arquitectura/decisiones/0018-security-modes.md)). El cambio surte efecto al pulsar **Guardar**, sin reiniciar, y la barra de estado muestra el modo vigente.
+
+| Modo | Cuándo usarlo |
+| --- | --- |
+| **Estricto** | Evaluación de conformidad y pruebas contra nodos que cumplen el estándar |
+| **Tolerante** | El otro equipo omite campos o usa otros formatos, pero sí firma y calcula bien los hashes |
+| **Demostración** (por omisión) | Demostración con todos los equipos, incluidos los que no implementaron firma, certificado o sobres. Todo lo aceptado se marca con ⚠ |
+
+Para fijarlo desde la línea de comandos:
+
+```bash
+export CC_Node__SecurityMode=Strict     # Strict | Tolerant | Demo
+```
+
+En los modos relajados también se alargan los tiempos de espera y se reintentan los envíos que fallan (los valores se ven en Ajustes).
+
 ## 6. Confirmar a los demás nodos (TOFU)
 
 1. Entra a **Nodos**. Los nodos de la LAN aparecen solos por el anuncio UDP. Si no aparecen, usa **Buscar nodos** (escaneo de la /24 en los puertos 5001–5020) o **Alta manual** (IP y puerto, por ejemplo `192.168.1.21` y `5001`).
@@ -186,7 +204,7 @@ export CC_Node__DataPath=/srv/atalaya/data    # otra carpeta de datos
 3. **Compara la huella** con la que te dicte el otro equipo (la ven en su barra de estado o en *Ajustes*). Si coincide, pulsa **Confirmar huella**. Desde ese momento queda fijada.
 4. Si después un nodo presenta otra huella, aparece una **alerta roja** y el nodo no se usa hasta que pulses **Aceptar nueva huella**. Hazlo solo si el otro equipo confirma que regeneró su certificado.
 
-Solo los nodos **en línea y confirmados** se usan para delegar algoritmos y para reenviar paquetes.
+Solo los nodos **en línea y confirmados** se usan para delegar algoritmos y para reenviar paquetes. En los modos Tolerante y Demostración también se intenta con los que aparecen fuera de línea. En Demostración, un nodo que no publica certificado se puede confirmar con **Confirmar sin huella ⚠**, aunque solo para algoritmos sin secretos.
 
 ## 7. HTTPS
 
@@ -204,7 +222,9 @@ Solo los nodos **en línea y confirmados** se usan para delegar algoritmos y par
 | `Failed to bind to address ... 5008: address already in use` | Otro proceso usa el puerto (otra instancia) | Ciérralo; en Linux `ss -ltnp \| grep 5008`; en Windows `netstat -ano \| findstr 5008` y `taskkill /PID <pid>` |
 | Los nodos no aparecen en **Nodos** | La red bloquea broadcast o aísla clientes, o el firewall bloquea UDP 5099 | Abre el firewall (sección 4), marca la red como Privada, usa **Buscar nodos** o **Alta manual**; de preferencia usa un router o hotspot propio |
 | Aparecen, pero queda «Sin respuesta de status/certificate» | Firewall de la otra máquina, o IP anunciada incorrecta (varias interfaces, VPN) | Abre TCP 5000+n en la otra máquina; fija `CC_Node__AdvertisedIp` |
-| `E-TIMESTAMP` al recibir o delegar | Relojes desfasados más de 10 min | Activa la hora automática (NTP) en ambas máquinas y compara `serverTimeUtc` en `/api/status` |
+| `E-TIMESTAMP` al recibir o delegar | Relojes desfasados más de 10 min | Activa la hora automática (NTP) en ambas máquinas y compara `serverTimeUtc` en `/api/status`. Para la demo, el modo Tolerante admite ±24 h y Demostración no limita |
+| Otro equipo no firma, no manda certificado o no cifra los secretos | No implementó esas protecciones del estándar | Cambia a **Demostración** en Ajustes (sección 5, «Modo de seguridad») y revisa las advertencias ⚠ en la Bandeja |
+| Un nodo responde lento o con `503` a ratos | Red saturada o nodo ocupado | En los modos relajados EQ08 reintenta y espera más; en Estricto, vuelve a intentar a mano |
 | `E-CERT-UNTRUSTED` | El otro nodo regeneró su certificado | Verifica con su equipo y acepta la nueva huella en **Nodos** |
 | Algoritmo «no disponible» en Operar | El dueño no está en el directorio, está fuera de línea o su huella no está confirmada | Sigue el motivo que muestra la pantalla |
 | `E-PARAMS` con HMAC | Clave de menos de 32 bytes o no Base64 | Usa **Generar clave** |
