@@ -201,11 +201,9 @@ En los modos relajados también se alargan los tiempos de espera y se reintentan
 
 ### Impresora térmica YHK (opcional, build «Thermal printer»)
 
-En la **Bandeja**, si el contenido es texto, **Conectar impresora** busca una impresora `YHK-*` por Bluetooth e **Imprimir ticket** imprime remitente, fecha, algoritmo y el texto.
-
-- Usa **Chrome o Edge** en la laptop del nodo: `http://localhost:5008`. Web Bluetooth no funciona en `http://<ip>` desde otra máquina.
-- Cierra la app del teléfono: la impresora acepta una sola conexión.
-- Si se corta el final del ticket, sube la pausa a 50–60 ms en «Opciones de impresión»; si sale al revés, marca «Girar 180°».
+- En **Chrome o Edge**, en la laptop del nodo (`http://localhost:5008`), pulsa el chip **🖨** de la barra inferior → **Conectar impresora** → **Página de prueba**. Cierra antes la app del teléfono: la impresora acepta una sola conexión.
+- La conexión sigue mientras la pestaña esté abierta. En la **Bandeja**, al abrir o descifrar un contenido de texto, pulsa **Imprimir ticket** (remitente, fecha, algoritmo y texto). Si recargas la página y el chip queda en «Sin impresora», vuelve a conectar.
+- Si se corta el final del ticket, sube la pausa a 50–60 ms en el chip; si sale al revés, marca «Girar 180°».
 
 ## 6. Confirmar a los demás nodos (TOFU)
 

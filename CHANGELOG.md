@@ -4,6 +4,16 @@ Todos los cambios relevantes del nodo EQ08 se documentan aquí. El formato sigue
 
 ## [Sin publicar]
 
+## [1.2.1-thermal] — 2026-12-01
+
+Hotfix de la build «Thermal printer» (solo Windows).
+
+### Cambiado
+
+- La impresora se conecta desde el **chip 🖨 de la barra de estado**, en cualquier página y antes de recibir paquetes. Ahí están también **Página de prueba** (ticket corto con nodo, fecha, IP, versión y huella), **Desconectar** y las opciones.
+- La conexión **sigue activa** mientras la pestaña esté abierta. Si la impresora se apaga, se reintenta sola tres veces. Tras recargar, se recupera sin el selector si el navegador lo permite.
+- En la Bandeja queda solo **«Imprimir ticket»**, habilitado al instante si la impresora ya está conectada. La vista previa no cambia.
+
 ## [1.2.0-thermal] — 2026-12-01
 
 Release aislada **«Thermal printer»** (solo Windows), basada en la 1.2.0. No quita ninguna función.

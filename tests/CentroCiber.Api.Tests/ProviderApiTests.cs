@@ -35,7 +35,7 @@ public sealed class ProviderApiTests : IDisposable
         status.CertificateThumbprintSha256.ShouldBe(factory.Node().Identity.Thumbprint);
         Identifiers.IsTimestamp(status.ServerTimeUtc).ShouldBeTrue();
         status.SupportedProtocolVersions.ShouldBe(["2.0"]); // extensión compatible con EQ06
-        status.NodeVersion.ShouldBe("1.2.0-thermal");
+        status.NodeVersion.ShouldBe("1.2.1-thermal");
     }
 
     [Fact] // Compatibilidad: el status de EQ06 trae campos extra (role, endpoint, certificateThumbprint) y perfiles con "notes"
