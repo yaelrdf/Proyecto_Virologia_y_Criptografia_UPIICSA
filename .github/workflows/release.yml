@@ -90,7 +90,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          name: Thermal printer (hotfix)
+          name: Thermal printer (hotfix 2)
           prerelease: true
           body_path: notes.md
           files: |
