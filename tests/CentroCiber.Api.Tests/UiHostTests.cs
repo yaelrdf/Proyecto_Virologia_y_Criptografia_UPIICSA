@@ -25,6 +25,19 @@ public class UiHostTests
         html.ShouldContain("Atalaya");
     }
 
+    [Fact] // Impresora térmica: el módulo de Web Bluetooth se sirve como JavaScript
+    public async Task Thermal_printer_module_is_served()
+    {
+        using var f = new NodeFactory(new() { ["Node:EnableUi"] = "true" });
+        using var client = f.CreateClient();
+        var r = await client.GetAsync(new Uri("/js/thermal-printer.js", UriKind.Relative));
+        r.StatusCode.ShouldBe(HttpStatusCode.OK);
+        r.Content.Headers.ContentType!.MediaType.ShouldBe("text/javascript");
+        var js = await r.Content.ReadAsStringAsync();
+        js.ShouldContain("49535343-fe7d-4ae5-8fa9-9fafd205e455");
+        js.ShouldContain("export async function printTicket");
+    }
+
     [Fact]
     public async Task Missing_download_returns_404()
     {

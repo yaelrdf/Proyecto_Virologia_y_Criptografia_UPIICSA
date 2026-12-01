@@ -1,0 +1,208 @@
+@* Botón auxiliar: imprime un contenido de texto de la Bandeja en una impresora térmica YHK (Web Bluetooth). *@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="thermal" data-testid="thermal-print">
+    @if (!checkedSupport)
+    {
+        <span class="hint">Impresora térmica: comprobando el navegador…</span>
+    }
+    else if (!supported)
+    {
+        <span class="hint">🖨 Impresora térmica no disponible: @reason</span>
+    }
+    else
+    {
+        <div class="row">
+            <button class="btn secundario chico" disabled="@busy" @onclick="ConnectAsync">
+                @(printerName is null ? "Conectar impresora" : $"🖨 {printerName} (reconectar)")
+            </button>
+            <button class="btn chico" disabled="@(busy || printerName is null)" @onclick="PrintAsync">
+                @(busy ? "Imprimiendo…" : "Imprimir ticket")
+            </button>
+        </div>
+        <details class="hint">
+            <summary>Opciones de impresión</summary>
+            <label>Pausa entre bloques (ms) <input type="number" min="20" max="200" @bind="delayMs" @bind:after="SaveAsync" style="width:5em" /></label>
+            <label>Letra (px) <input type="number" min="12" max="32" @bind="fontPx" @bind:after="SaveAsync" style="width:4em" /></label>
+            <label><input type="checkbox" @bind="rotate180" @bind:after="SaveAsync" /> Girar 180°</label>
+            <span>Si se corta el final del ticket, sube la pausa (50–60 ms).</span>
+        </details>
+    }
+    @if (status is not null)
+    {
+        <div class="alerta @(statusOk ? "ok" : "error")">@status</div>
+    }
+</div>
+
+@code {
+    /// <summary>Ruta del módulo ES en wwwroot.</summary>
+    public const string ModulePath = "./js/thermal-printer.js";
+
+    [Parameter, EditorRequired] public string Text { get; set; } = string.Empty;
+
+    [Parameter] public string SourceNode { get; set; } = string.Empty;
+
+    [Parameter] public string TargetNode { get; set; } = string.Empty;
+
+    [Parameter] public string TimestampUtc { get; set; } = string.Empty;
+
+    [Parameter] public string AlgorithmCode { get; set; } = string.Empty;
+
+    [Parameter] public string? AlgorithmName { get; set; }
+
+    [Parameter] public string? OperationName { get; set; }
+
+    [Parameter] public string? FileName { get; set; }
+
+    /// <summary>Se invoca tras imprimir (p. ej. para la bitácora; nunca con el contenido).</summary>
+    [Parameter] public EventCallback OnPrinted { get; set; }
+
+    private IJSObjectReference? module;
+    private bool checkedSupport;
+    private bool supported;
+    private string reason = string.Empty;
+    private string? printerName;
+    private bool busy;
+    private string? status;
+    private bool statusOk;
+    private int delayMs = 40;
+    private int fontPx = 20;
+    private bool rotate180;
+
+    /// <summary>Encabezado del ticket: remitente → destino · fecha, y algoritmo · operación · archivo.</summary>
+    public static string[] HeaderLines(string sourceNode, string targetNode, string timestampUtc, string algorithmCode,
+        string? algorithmName, string? operationName, string? fileName)
+    {
+        var when = Identifiers.TryParseFlexibleTimestamp(timestampUtc, out var ts)
+            ? ts.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture)
+            : timestampUtc;
+        var first = $"{sourceNode}{(string.IsNullOrEmpty(targetNode) ? string.Empty : " → " + targetNode)} · {when}";
+        var algorithm = string.IsNullOrWhiteSpace(algorithmName) || algorithmName == algorithmCode
+            ? algorithmCode
+            : $"{algorithmCode} ({algorithmName})";
+        var second = string.Join(" · ", new[] { algorithm, operationName, fileName }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return [first, second];
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            module = await JS.InvokeAsync<IJSObjectReference>("import", ModulePath);
+            supported = await module.InvokeAsync<bool>("isSupported");
+            if (supported)
+            {
+                printerName = await module.InvokeAsync<string?>("connectedName");
+                var s = await module.InvokeAsync<PrintSettings?>("loadSettings");
+                if (s is not null)
+                {
+                    delayMs = s.DelayMs is >= 20 and <= 200 ? s.DelayMs : delayMs;
+                    fontPx = s.FontPx is >= 12 and <= 32 ? s.FontPx : fontPx;
+                    rotate180 = s.Rotate180;
+                }
+            }
+            else
+            {
+                reason = await module.InvokeAsync<string>("unsupportedReason");
+            }
+        }
+        catch (JSException ex)
+        {
+            supported = false;
+            reason = ex.Message;
+        }
+
+        checkedSupport = true;
+        StateHasChanged();
+    }
+
+    private async Task ConnectAsync()
+    {
+        busy = true;
+        status = null;
+        try
+        {
+            printerName = await module!.InvokeAsync<string>("connect", "YHK");
+            (status, statusOk) = ($"Conectada: {printerName}.", true);
+        }
+        catch (JSException ex)
+        {
+            (status, statusOk) = (ex.Message, false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task PrintAsync()
+    {
+        busy = true;
+        status = null;
+        try
+        {
+            var result = await module!.InvokeAsync<PrintResult>("printTicket", new
+            {
+                lines = HeaderLines(SourceNode, TargetNode, TimestampUtc, AlgorithmCode, AlgorithmName, OperationName, FileName),
+                text = Text,
+                fontPx,
+                rotate180,
+                chunkDelayMs = delayMs,
+            });
+            (status, statusOk) = ($"Impreso: {result.HeightMm} mm de papel ({result.Bytes} bytes).", true);
+            await OnPrinted.InvokeAsync();
+        }
+        catch (JSException ex)
+        {
+            (status, statusOk) = (ex.Message, false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (module is not null)
+        {
+            await module.InvokeVoidAsync("saveSettings", new PrintSettings { DelayMs = delayMs, FontPx = fontPx, Rotate180 = rotate180 });
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (module is not null)
+        {
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
+    }
+
+    public sealed record PrintResult(
+        [property: System.Text.Json.Serialization.JsonPropertyName("bytes")] int Bytes,
+        [property: System.Text.Json.Serialization.JsonPropertyName("heightMm")] int HeightMm);
+
+    public sealed class PrintSettings
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("delayMs")]
+        public int DelayMs { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("fontPx")]
+        public int FontPx { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("rotate180")]
+        public bool Rotate180 { get; set; }
+    }
+}

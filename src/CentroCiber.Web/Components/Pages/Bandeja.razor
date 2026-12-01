@@ -142,6 +142,14 @@
                                     DownloadUrl="@($"descargas/datos/solicitud/{selected.Id}")" />
                 }
 
+                @if (PrintableText() is { } printable)
+                {
+                    <ThermalPrintButton @key="@($"{selected.Id}-{decrypted?.Length ?? -1}")" Text="@printable" SourceNode="@manifest.SourceNode"
+                                        TargetNode="@Node.NodeId" TimestampUtc="@manifest.TimestampUtc" AlgorithmCode="@manifest.AlgorithmCode"
+                                        AlgorithmName="@manifest.AlgorithmName" OperationName="@manifest.OperationName"
+                                        FileName="@manifest.OriginalFileName" OnPrinted="LogPrintedAsync" />
+                }
+
                 @if (!readable && decrypted is null && isResultForMe)
                 {
                     <button class="btn" @onclick="OpenResultAsync">Abrir resultado (sobre CC-ENV-1 para @Node.NodeId)</button>
@@ -420,4 +428,22 @@
             return [];
         }
     }
+
+    /// <summary>Texto imprimible en la térmica: el contenido legible o el descifrado, solo si es texto.</summary>
+    private string? PrintableText()
+    {
+        var bytes = readable ? data : decrypted;
+        if (bytes is null || manifest is null
+            || CentroCiber.Web.Api.PreviewKind.Detect(bytes, manifest.ContentType, manifest.PayloadMode, manifest.OriginalFileName).Type
+                != CentroCiber.Web.Api.PreviewType.Text)
+        {
+            return null;
+        }
+
+        return System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 64 * 1024));
+    }
+
+    /// <summary>Bitácora de la impresión, sin el contenido.</summary>
+    private Task LogPrintedAsync() =>
+        Audit.LogAsync("inbox.printed", manifest?.SourceNode, null, $"{manifest?.AlgorithmCode} {manifest?.PacketId}");
 }

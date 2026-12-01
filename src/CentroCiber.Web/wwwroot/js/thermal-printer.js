@@ -1,0 +1,234 @@
+// Impresión de tickets en una impresora térmica YHK (58 mm) por Web Bluetooth.
+// Protocolo basado en joshmcarthur/yhk-mini-printer (MIT): servicio BLE ISSC Transparent UART,
+// ESC @ + GS v 0 (raster de 1 bit, 384 puntos de ancho), bloques de 182 bytes con pausa entre ellos.
+// El texto se dibuja en un canvas (los comandos de texto ESC/POS no son fiables en estas impresoras).
+
+const SERVICE = "49535343-fe7d-4ae5-8fa9-9fafd205e455";
+const WRITE = "49535343-8841-43f4-a8d4-ecbe34729bb3";
+const WIDTH = 384;
+const CHUNK = 182;
+const FLUSH_MS = 1500;
+const MAX_CHARS = 4000;
+
+let device = null;
+let characteristic = null;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function isSupported() {
+  return typeof navigator !== "undefined" && !!navigator.bluetooth && window.isSecureContext === true;
+}
+
+export function unsupportedReason() {
+  if (typeof navigator === "undefined" || !navigator.bluetooth) {
+    return "Este navegador no tiene Web Bluetooth: usa Chrome o Edge.";
+  }
+  if (!window.isSecureContext) {
+    return "Web Bluetooth solo funciona en http://localhost:5008 o con HTTPS: abre la interfaz en la laptop del nodo.";
+  }
+  return "";
+}
+
+export function connectedName() {
+  return device && device.gatt && device.gatt.connected ? device.name || "YHK" : null;
+}
+
+async function ensureCharacteristic() {
+  if (characteristic && device && device.gatt.connected) {
+    return characteristic;
+  }
+  if (!device) {
+    throw new Error("Primero conecta la impresora.");
+  }
+  const server = await device.gatt.connect();
+  let service;
+  try {
+    service = await server.getPrimaryService(SERVICE);
+  } catch {
+    throw new Error("La impresora no expone el servicio esperado (ISSC). ¿Es una YHK compatible?");
+  }
+  characteristic = await service.getCharacteristic(WRITE);
+  return characteristic;
+}
+
+export async function connect(namePrefix) {
+  if (!isSupported()) {
+    throw new Error(unsupportedReason());
+  }
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: namePrefix || "YHK" }],
+      optionalServices: [SERVICE],
+    });
+  } catch (e) {
+    if (e && e.name === "NotFoundError") {
+      throw new Error("No se eligió ninguna impresora.");
+    }
+    if (e && e.name === "SecurityError") {
+      throw new Error(unsupportedReason() || "El navegador bloqueó Web Bluetooth.");
+    }
+    throw e;
+  }
+  device.addEventListener("gattserverdisconnected", () => {
+    characteristic = null;
+  });
+  characteristic = null;
+  await ensureCharacteristic();
+  return device.name || "YHK";
+}
+
+/** Limpia el texto para ahorrar papel: sin controles, sin espacios finales, sin líneas en blanco repetidas. */
+export function cleanText(text) {
+  let t = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+  // eslint-disable-next-line no-control-regex
+  t = t.replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, "");
+  t = t.split("\n").map((l) => l.replace(/\s+$/, "")).join("\n");
+  t = t.replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+  if (t.length > MAX_CHARS) {
+    t = t.slice(0, MAX_CHARS) + "\n… (recortado)";
+  }
+  return t;
+}
+
+/** Ajuste por palabra al ancho del canvas; corta palabras más largas que una línea. */
+function wrap(ctx, text, width) {
+  const out = [];
+  for (const paragraph of text.split("\n")) {
+    if (paragraph === "") {
+      out.push("");
+      continue;
+    }
+    let line = "";
+    for (const word of paragraph.split(/(\s+)/)) {
+      const candidate = line + word;
+      if (ctx.measureText(candidate).width <= width) {
+        line = candidate;
+        continue;
+      }
+      if (line.trim() !== "") {
+        out.push(line.replace(/\s+$/, ""));
+      }
+      line = word.replace(/^\s+/, "");
+      while (ctx.measureText(line).width > width) {
+        let cut = line.length - 1;
+        while (cut > 1 && ctx.measureText(line.slice(0, cut)).width > width) {
+          cut--;
+        }
+        out.push(line.slice(0, cut));
+        line = line.slice(cut);
+      }
+    }
+    out.push(line.replace(/\s+$/, ""));
+  }
+  return out;
+}
+
+/** Dibuja el ticket: encabezado pequeño, línea divisoria y el texto, recortado a la altura exacta. */
+export function renderTicket(opts) {
+  const headerPx = 16;
+  const fontPx = Math.max(12, Math.min(32, Number(opts.fontPx) || 20));
+  const header = (opts.lines || []).filter((l) => l);
+  const body = cleanText(opts.text);
+
+  const measure = document.createElement("canvas").getContext("2d");
+  measure.font = `bold ${headerPx}px sans-serif`;
+  const headerLines = header.flatMap((l) => wrap(measure, l, WIDTH));
+  measure.font = `bold ${fontPx}px monospace`;
+  const bodyLines = wrap(measure, body, WIDTH);
+
+  const headerLine = Math.ceil(headerPx * 1.2);
+  const bodyLine = Math.ceil(fontPx * 1.15);
+  const height = headerLines.length * headerLine + 5 + bodyLines.length * bodyLine;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = WIDTH;
+  canvas.height = Math.max(1, height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#000";
+  ctx.textBaseline = "top";
+  let y = 0;
+  ctx.font = `bold ${headerPx}px sans-serif`;
+  for (const l of headerLines) {
+    ctx.fillText(l, 0, y);
+    y += headerLine;
+  }
+  y += 2;
+  ctx.fillRect(0, y, WIDTH, 1);
+  y += 3;
+  ctx.font = `bold ${fontPx}px monospace`;
+  for (const l of bodyLines) {
+    ctx.fillText(l, 0, y);
+    y += bodyLine;
+  }
+
+  if (opts.rotate180) {
+    const rotated = document.createElement("canvas");
+    rotated.width = canvas.width;
+    rotated.height = canvas.height;
+    const r = rotated.getContext("2d");
+    r.translate(canvas.width, canvas.height);
+    r.rotate(Math.PI);
+    r.drawImage(canvas, 0, 0);
+    return rotated;
+  }
+  return canvas;
+}
+
+/** ESC @ + GS v 0 (1 bit, MSB = píxel izquierdo, 1 = negro) + avance mínimo para cortar. */
+export function encodeCanvas(canvas, feedLines) {
+  const ctx = canvas.getContext("2d");
+  const { width, height } = canvas;
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+  const widthBytes = Math.ceil(width / 8);
+  const bitmap = new Uint8Array(widthBytes * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+      if (lum < 128) {
+        bitmap[y * widthBytes + (x >> 3)] |= 1 << (7 - (x & 7));
+      }
+    }
+  }
+  const feed = Math.max(0, Math.min(10, feedLines ?? 2));
+  const header = [0x1b, 0x40, 0x1d, 0x76, 0x30, 0x00, widthBytes & 0xff, widthBytes >> 8, height & 0xff, height >> 8];
+  const out = new Uint8Array(header.length + bitmap.length + 3);
+  out.set(header, 0);
+  out.set(bitmap, header.length);
+  out.set([0x1b, 0x64, feed], header.length + bitmap.length);
+  return out;
+}
+
+/** Dibuja, codifica y envía el ticket. Devuelve bytes enviados y altura en mm (8 puntos/mm). */
+export async function printTicket(opts) {
+  const ch = await ensureCharacteristic();
+  const canvas = renderTicket(opts);
+  const job = encodeCanvas(canvas, 2);
+  const delay = Math.max(20, Math.min(200, Number(opts.chunkDelayMs) || 40));
+  for (let i = 0; i < job.length; i += CHUNK) {
+    await ch.writeValueWithoutResponse(job.subarray(i, i + CHUNK));
+    if (i + CHUNK < job.length) {
+      await sleep(delay);
+    }
+  }
+  await sleep(FLUSH_MS);
+  return { bytes: job.length, heightMm: Math.round(canvas.height / 8) };
+}
+
+export function loadSettings() {
+  try {
+    return JSON.parse(localStorage.getItem("atalaya.thermal") || "{}");
+  } catch {
+    return {};
+  }
+}
+
+export function saveSettings(settings) {
+  try {
+    localStorage.setItem("atalaya.thermal", JSON.stringify(settings));
+  } catch {
+    // Sin almacenamiento local: se usan los valores por omisión.
+  }
+}

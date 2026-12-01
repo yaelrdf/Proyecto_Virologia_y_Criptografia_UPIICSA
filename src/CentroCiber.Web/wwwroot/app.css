@@ -120,3 +120,7 @@ h1:focus { outline: none; }
 .modo input { margin: 0 0 2px; }
 .paso-warn { color: var(--cc-ambar); }
 a.badge { text-decoration: none; }
+
+/* Impresora térmica (Bandeja) */
+.thermal { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+.thermal details label { display: inline-flex; gap: 6px; align-items: center; margin-right: 12px; }
