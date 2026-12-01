@@ -36,6 +36,8 @@ public class UiHostTests
         var js = await r.Content.ReadAsStringAsync();
         js.ShouldContain("49535343-fe7d-4ae5-8fa9-9fafd205e455");
         js.ShouldContain("export async function printTicket");
+        js.ShouldContain("export async function printTest");
+        js.ShouldContain("export function subscribe");
     }
 
     [Fact]

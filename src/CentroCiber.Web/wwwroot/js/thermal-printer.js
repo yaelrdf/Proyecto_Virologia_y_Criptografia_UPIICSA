@@ -12,6 +12,9 @@ const MAX_CHARS = 4000;
 
 let device = null;
 let characteristic = null;
+let manualDisconnect = false;
+let reconnecting = false;
+const listeners = new Set();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -33,12 +36,97 @@ export function connectedName() {
   return device && device.gatt && device.gatt.connected ? device.name || "YHK" : null;
 }
 
+/** Estado para la interfaz: nombre si está conectada, "…" si se está reconectando, nulo si no hay impresora. */
+function state() {
+  return connectedName() ?? (reconnecting ? "…" : null);
+}
+
+function notify() {
+  const s = state();
+  for (const ref of listeners) {
+    ref.invokeMethodAsync("OnPrinterChanged", s).catch(() => listeners.delete(ref));
+  }
+}
+
+/** Los componentes Blazor se suscriben para enterarse al instante de conexiones y desconexiones. */
+export function subscribe(dotnetRef) {
+  listeners.add(dotnetRef);
+  return state();
+}
+
+export function unsubscribe(dotnetRef) {
+  listeners.delete(dotnetRef);
+}
+
+/** Mantener la conexión: ante una desconexión no pedida, reintenta 3 veces (1, 3 y 7 s) sin otro gesto. */
+async function onDisconnected() {
+  characteristic = null;
+  if (manualDisconnect || !device) {
+    notify();
+    return;
+  }
+  reconnecting = true;
+  notify();
+  for (const wait of [1000, 3000, 7000]) {
+    await sleep(wait);
+    if (manualDisconnect || !device) {
+      break;
+    }
+    try {
+      await ensureCharacteristic();
+      break;
+    } catch {
+      // Sigue intentando.
+    }
+  }
+  reconnecting = false;
+  notify();
+}
+
+function adopt(newDevice) {
+  if (device && device !== newDevice) {
+    device.removeEventListener("gattserverdisconnected", onDisconnected);
+  }
+  device = newDevice;
+  device.removeEventListener("gattserverdisconnected", onDisconnected);
+  device.addEventListener("gattserverdisconnected", onDisconnected);
+  characteristic = null;
+  manualDisconnect = false;
+}
+
+/** Tras recargar la página: recupera una YHK ya autorizada sin el selector (si el navegador lo permite). */
+export async function restore(namePrefix) {
+  if (connectedName() || !isSupported() || typeof navigator.bluetooth.getDevices !== "function") {
+    return state();
+  }
+  try {
+    const known = (await navigator.bluetooth.getDevices()).find((d) => (d.name || "").startsWith(namePrefix || "YHK"));
+    if (known) {
+      adopt(known);
+      await ensureCharacteristic();
+    }
+  } catch {
+    // Mejor esfuerzo: si no se puede, el usuario pulsa «Conectar».
+  }
+  notify();
+  return state();
+}
+
+export function disconnect() {
+  manualDisconnect = true;
+  characteristic = null;
+  if (device && device.gatt && device.gatt.connected) {
+    device.gatt.disconnect();
+  }
+  notify();
+}
+
 async function ensureCharacteristic() {
   if (characteristic && device && device.gatt.connected) {
     return characteristic;
   }
   if (!device) {
-    throw new Error("Primero conecta la impresora.");
+    throw new Error("Conecta la impresora en la barra inferior (🖨).");
   }
   const server = await device.gatt.connect();
   let service;
@@ -69,11 +157,9 @@ export async function connect(namePrefix) {
     }
     throw e;
   }
-  device.addEventListener("gattserverdisconnected", () => {
-    characteristic = null;
-  });
-  characteristic = null;
+  adopt(device);
   await ensureCharacteristic();
+  notify();
   return device.name || "YHK";
 }
 
@@ -203,8 +289,43 @@ export function encodeCanvas(canvas, feedLines) {
 
 /** Dibuja, codifica y envía el ticket. Devuelve bytes enviados y altura en mm (8 puntos/mm). */
 export async function printTicket(opts) {
+  return send(renderTicket(opts), opts);
+}
+
+/** Texto de la página de prueba: acentos, signos y dígitos. */
+export const TEST_TEXT = "ñ á é í ó ú ü ¿¡ 0123456789\nABCDEFGHIJ abcdefghij";
+
+/** Dibuja la página de prueba (encabezado de estado, muestra de caracteres y una barra negra de 4 px). */
+export function renderTest(opts) {
+  const ticket = renderTicket({ ...opts, text: TEST_TEXT, rotate180: false });
+  const canvas = document.createElement("canvas");
+  canvas.width = ticket.width;
+  canvas.height = ticket.height + 8;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(ticket, 0, 0);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, ticket.height + 4, canvas.width, 4);
+  if (!opts.rotate180) {
+    return canvas;
+  }
+  const rotated = document.createElement("canvas");
+  rotated.width = canvas.width;
+  rotated.height = canvas.height;
+  const r = rotated.getContext("2d");
+  r.translate(canvas.width, canvas.height);
+  r.rotate(Math.PI);
+  r.drawImage(canvas, 0, 0);
+  return rotated;
+}
+
+export async function printTest(opts) {
+  return send(renderTest(opts), opts);
+}
+
+async function send(canvas, opts) {
   const ch = await ensureCharacteristic();
-  const canvas = renderTicket(opts);
   const job = encodeCanvas(canvas, 2);
   const delay = Math.max(20, Math.min(200, Number(opts.chunkDelayMs) || 40));
   for (let i = 0; i < job.length; i += CHUNK) {

@@ -180,6 +180,7 @@ public sealed class StatusAndToastTests : BunitContext
             Path.Combine(Path.GetTempPath(), "cc-bunit"), httpsActive: true, TimeProvider.System);
         Services.AddSingleton(context);
         Services.AddSingleton(new NotificationHub());
+        JSInterop.Mode = JSRuntimeMode.Loose; // La barra incluye el chip de la impresora (módulo JS).
         Services.AddSingleton(new BeaconService(new BeaconSettings(false, 5099, [], TimeSpan.FromSeconds(30), null),
             new FakePeer(), NullLogger<BeaconService>.Instance));
     }

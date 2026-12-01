@@ -10,6 +10,7 @@
     <span><span class="cc-dot @(Beacon.Listening ? "" : "off")"></span>Oyente UDP @(Beacon.Listening ? "activo" : "inactivo")</span>
     <span>Huella <span class="mono">@Node.Identity.Thumbprint[..16]…</span></span>
     <span>v@(CentroCiber.Web.Api.NodeVersionInfo.Current)</span>
+    <PrinterChip />
     <a href="ajustes" class="badge @(Node.Mode == SecurityMode.Strict ? "ok" : "warn")" title="Modo de seguridad (Ajustes)">
         Modo: @Node.Mode.DisplayName()@(Node.Mode == SecurityMode.Strict ? "" : " ⚠")
     </a>

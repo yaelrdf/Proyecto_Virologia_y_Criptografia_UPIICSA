@@ -1,0 +1,197 @@
+@* Impresora térmica YHK en la barra de estado: conectar, página de prueba y opciones, en todas las páginas. *@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject NodeContext Node
+@inject IServiceProvider Services
+
+<span class="printer-wrap">
+    @if (!checkedSupport)
+    {
+        <span class="printer-chip off">🖨 …</span>
+    }
+    else if (!supported)
+    {
+        <span class="printer-chip off" title="@reason">🖨 no disponible</span>
+    }
+    else
+    {
+        <button type="button" class="printer-chip @(printerName is null ? "off" : printerName == Reconnecting ? "warn" : "on")"
+                aria-expanded="@open" @onclick="() => open = !open">
+            🖨 @(printerName is null ? "Sin impresora" : printerName == Reconnecting ? "Reconectando…" : printerName)
+        </button>
+        @if (open)
+        {
+            <div class="printer-panel" role="dialog" aria-label="Impresora térmica">
+                <b>Impresora térmica (YHK)</b>
+                <div class="row">
+                    <button class="btn chico" disabled="@busy" @onclick="ConnectAsync">@(printerName is null ? "Conectar impresora" : "Reconectar")</button>
+                    <button class="btn secundario chico" disabled="@(busy || !Connected)" @onclick="TestAsync">Página de prueba</button>
+                    <button class="btn secundario chico" disabled="@(busy || printerName is null)" @onclick="DisconnectAsync">Desconectar</button>
+                </div>
+                <label>Pausa entre bloques (ms) <input type="number" min="20" max="200" @bind="delayMs" @bind:after="SaveAsync" /></label>
+                <label>Letra (px) <input type="number" min="12" max="32" @bind="fontPx" @bind:after="SaveAsync" /></label>
+                <label><input type="checkbox" @bind="rotate180" @bind:after="SaveAsync" /> Girar 180°</label>
+                <span class="hint">La conexión sigue mientras la pestaña esté abierta. Si se corta el final, sube la pausa a 50–60 ms.</span>
+                @if (status is not null)
+                {
+                    <div class="alerta @(statusOk ? "ok" : "error")">@status</div>
+                }
+            </div>
+        }
+    }
+</span>
+
+@code {
+    /// <summary>Estado que el módulo informa mientras reintenta la conexión.</summary>
+    public const string Reconnecting = "…";
+
+    private IJSObjectReference? module;
+    private DotNetObjectReference<PrinterChip>? selfRef;
+    private bool checkedSupport;
+    private bool supported;
+    private string reason = string.Empty;
+    private string? printerName;
+    private bool open;
+    private bool busy;
+    private string? status;
+    private bool statusOk;
+    private int delayMs = 40;
+    private int fontPx = 20;
+    private bool rotate180;
+
+    private bool Connected => printerName is not null && printerName != Reconnecting;
+
+    /// <summary>Encabezado de la página de prueba: nodo, fecha UTC, IP:puerto, versión y huella.</summary>
+    public static string[] TestLines(string nodeId, DateTimeOffset now, string sourceIp, string version, string thumbprint) =>
+    [
+        $"Atalaya {nodeId} · prueba de impresora",
+        $"{now.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture)} · {sourceIp}",
+        $"v{version} · huella {thumbprint[..Math.Min(16, thumbprint.Length)]}…",
+    ];
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            module = await JS.InvokeAsync<IJSObjectReference>("import", ThermalPrintButton.ModulePath);
+            supported = await module.InvokeAsync<bool>("isSupported");
+            if (supported)
+            {
+                selfRef = DotNetObjectReference.Create(this);
+                printerName = await module.InvokeAsync<string?>("subscribe", selfRef);
+                var s = await module.InvokeAsync<ThermalPrintButton.PrintSettings?>("loadSettings");
+                if (s is not null)
+                {
+                    delayMs = s.DelayMs is >= 20 and <= 200 ? s.DelayMs : delayMs;
+                    fontPx = s.FontPx is >= 12 and <= 32 ? s.FontPx : fontPx;
+                    rotate180 = s.Rotate180;
+                }
+
+                printerName = await module.InvokeAsync<string?>("restore", "YHK");
+            }
+            else
+            {
+                reason = await module.InvokeAsync<string>("unsupportedReason");
+            }
+        }
+        catch (JSException ex)
+        {
+            supported = false;
+            reason = ex.Message;
+        }
+
+        checkedSupport = true;
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public Task OnPrinterChanged(string? name)
+    {
+        printerName = name;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ConnectAsync()
+    {
+        busy = true;
+        status = null;
+        try
+        {
+            printerName = await module!.InvokeAsync<string>("connect", "YHK");
+            (status, statusOk) = ($"Conectada: {printerName}.", true);
+        }
+        catch (JSException ex)
+        {
+            (status, statusOk) = (ex.Message, false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task TestAsync()
+    {
+        busy = true;
+        status = null;
+        try
+        {
+            var lines = TestLines(Node.NodeId, Node.Clock.GetUtcNow(), Node.SourceIp, CentroCiber.Web.Api.NodeVersionInfo.Current, Node.Identity.Thumbprint);
+            var result = await module!.InvokeAsync<ThermalPrintButton.PrintResult>("printTest", new { lines, fontPx, rotate180, chunkDelayMs = delayMs });
+            (status, statusOk) = ($"Prueba impresa: {result.HeightMm} mm.", true);
+            if (Services.GetService(typeof(AuditService)) is AuditService audit)
+            {
+                await audit.LogAsync("printer.test", Node.NodeId, null, printerName);
+            }
+        }
+        catch (JSException ex)
+        {
+            (status, statusOk) = (ex.Message, false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task DisconnectAsync()
+    {
+        await module!.InvokeVoidAsync("disconnect");
+        printerName = null;
+        (status, statusOk) = ("Desconectada.", true);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (module is not null)
+        {
+            await module.InvokeVoidAsync("saveSettings", new ThermalPrintButton.PrintSettings { DelayMs = delayMs, FontPx = fontPx, Rotate180 = rotate180 });
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (module is not null)
+            {
+                if (selfRef is not null)
+                {
+                    await module.InvokeVoidAsync("unsubscribe", selfRef);
+                }
+
+                await module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+
+        selfRef?.Dispose();
+    }
+}
