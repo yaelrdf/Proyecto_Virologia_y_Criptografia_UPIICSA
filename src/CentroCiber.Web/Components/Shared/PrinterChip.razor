@@ -30,8 +30,9 @@
                 </div>
                 <label>Pausa entre bloques (ms) <input type="number" min="20" max="200" @bind="delayMs" @bind:after="SaveAsync" /></label>
                 <label>Letra (px) <input type="number" min="12" max="32" @bind="fontPx" @bind:after="SaveAsync" /></label>
+                <label>Avance final (mm) <input type="number" min="0" max="40" @bind="feedMm" @bind:after="SaveAsync" /></label>
                 <label><input type="checkbox" @bind="rotate180" @bind:after="SaveAsync" /> Girar 180°</label>
-                <span class="hint">La conexión sigue mientras la pestaña esté abierta. Si se corta el final, sube la pausa a 50–60 ms.</span>
+                <span class="hint">La conexión sigue mientras la pestaña esté abierta. Si se corta el final, sube la pausa a 50–60 ms. Si el ticket no llega a la cuchilla, sube el avance final.</span>
                 @if (status is not null)
                 {
                     <div class="alerta @(statusOk ? "ok" : "error")">@status</div>
@@ -58,6 +59,7 @@
     private int delayMs = 40;
     private int fontPx = 20;
     private bool rotate180;
+    private int feedMm = ThermalPrintButton.PrintSettings.DefaultFeedMm;
 
     private bool Connected => printerName is not null && printerName != Reconnecting;
 
@@ -90,6 +92,7 @@
                     delayMs = s.DelayMs is >= 20 and <= 200 ? s.DelayMs : delayMs;
                     fontPx = s.FontPx is >= 12 and <= 32 ? s.FontPx : fontPx;
                     rotate180 = s.Rotate180;
+                    feedMm = s.FeedOrDefault;
                 }
 
                 printerName = await module.InvokeAsync<string?>("restore", "YHK");
@@ -142,7 +145,7 @@
         try
         {
             var lines = TestLines(Node.NodeId, Node.Clock.GetUtcNow(), Node.SourceIp, CentroCiber.Web.Api.NodeVersionInfo.Current, Node.Identity.Thumbprint);
-            var result = await module!.InvokeAsync<ThermalPrintButton.PrintResult>("printTest", new { lines, fontPx, rotate180, chunkDelayMs = delayMs });
+            var result = await module!.InvokeAsync<ThermalPrintButton.PrintResult>("printTest", new { lines, fontPx, rotate180, chunkDelayMs = delayMs, feedMm = Math.Clamp(feedMm, 0, 40) });
             (status, statusOk) = ($"Prueba impresa: {result.HeightMm} mm.", true);
             if (Services.GetService(typeof(AuditService)) is AuditService audit)
             {
@@ -170,7 +173,7 @@
     {
         if (module is not null)
         {
-            await module.InvokeVoidAsync("saveSettings", new ThermalPrintButton.PrintSettings { DelayMs = delayMs, FontPx = fontPx, Rotate180 = rotate180 });
+            await module.InvokeVoidAsync("saveSettings", new ThermalPrintButton.PrintSettings { DelayMs = delayMs, FontPx = fontPx, Rotate180 = rotate180, FeedMm = Math.Clamp(feedMm, 0, 40) });
         }
     }
 

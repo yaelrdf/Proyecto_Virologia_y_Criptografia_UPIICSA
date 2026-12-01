@@ -133,6 +133,7 @@
                 fontPx = s.FontPx is >= 12 and <= 32 ? s.FontPx : 20,
                 rotate180 = s.Rotate180,
                 chunkDelayMs = s.DelayMs is >= 20 and <= 200 ? s.DelayMs : 40,
+                feedMm = s.FeedOrDefault,
             });
             (status, statusOk) = ($"Impreso: {result.HeightMm} mm de papel ({result.Bytes} bytes).", true);
             await OnPrinted.InvokeAsync();
@@ -182,5 +183,14 @@
 
         [System.Text.Json.Serialization.JsonPropertyName("rotate180")]
         public bool Rotate180 { get; set; }
+
+        /// <summary>Avance final en mm para llegar a la cuchilla (nulo = 10 mm).</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("feedMm")]
+        public int? FeedMm { get; set; }
+
+        public const int DefaultFeedMm = 10;
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int FeedOrDefault => FeedMm is >= 0 and <= 40 ? FeedMm.Value : DefaultFeedMm;
     }
 }

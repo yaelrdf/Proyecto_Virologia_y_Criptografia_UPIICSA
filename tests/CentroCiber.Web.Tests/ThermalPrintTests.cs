@@ -18,13 +18,13 @@ public sealed class ThermalPrintTests : BunitContext
             Path.Combine(Path.GetTempPath(), "cc-bunit"), httpsActive: false, TimeProvider.System));
     }
 
-    private BunitJSModuleInterop Module(bool supported, string? connected = null)
+    private BunitJSModuleInterop Module(bool supported, string? connected = null, ThermalPrintButton.PrintSettings? settings = null)
     {
         var module = JSInterop.SetupModule(ThermalPrintButton.ModulePath);
         module.Setup<bool>("isSupported").SetResult(supported);
         module.Setup<string?>("subscribe", _ => true).SetResult(connected);
         module.Setup<string?>("restore", "YHK").SetResult(connected);
-        module.Setup<ThermalPrintButton.PrintSettings?>("loadSettings").SetResult(null);
+        module.Setup<ThermalPrintButton.PrintSettings?>("loadSettings").SetResult(settings);
         module.Setup<string>("unsupportedReason").SetResult("Este navegador no tiene Web Bluetooth: usa Chrome o Edge.");
         module.SetupVoid("unsubscribe", _ => true).SetVoidResult();
         return module;
@@ -77,6 +77,7 @@ public sealed class ThermalPrintTests : BunitContext
         cut.Find("button").TextContent.ShouldContain("Imprimir ticket (YHK-962D)");
         cut.Find("button").Click();
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("Impreso: 9 mm"));
+        Json(module.Invocations["printTicket"].Single().Arguments).ShouldContain("\"feedMm\":10"); // avance por omisión
         await cut.InvokeAsync(() => cut.Instance.OnPrinterChanged(PrinterChip.Reconnecting));
         cut.Markup.ShouldContain("Reconectando la impresora");
     }
@@ -93,6 +94,7 @@ public sealed class ThermalPrintTests : BunitContext
         chip.WaitForAssertion(() => chip.Find("button.printer-chip").TextContent.ShouldContain("Sin impresora"));
         chip.Find("button.printer-chip").Click();
         chip.FindAll(".printer-panel button").Select(b => b.TextContent).ShouldBe(["Conectar impresora", "Página de prueba", "Desconectar"]);
+        chip.Markup.ShouldContain("Avance final (mm)");
         chip.FindAll(".printer-panel button")[0].Click();
         chip.WaitForAssertion(() => chip.Find("button.printer-chip.on").TextContent.ShouldContain("YHK-962D"));
         chip.FindAll(".printer-panel button")[1].Click();
@@ -101,9 +103,28 @@ public sealed class ThermalPrintTests : BunitContext
             new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         json.ShouldContain("Atalaya EQ08 · prueba de impresora");
         json.ShouldContain("192.168.1.14:5008");
+        json.ShouldContain("\"feedMm\":10");
         chip.FindAll(".printer-panel button")[2].Click();
         chip.WaitForAssertion(() => chip.Find("button.printer-chip").TextContent.ShouldContain("Sin impresora"));
     }
+
+    [Fact] // Avance final guardado (25 mm) se respeta en el ticket de la Bandeja
+    public async Task Saved_feed_is_used_for_tickets()
+    {
+        var module = Module(supported: true, settings: new ThermalPrintButton.PrintSettings { DelayMs = 40, FontPx = 20, FeedMm = 25 });
+        module.Setup<ThermalPrintButton.PrintResult>("printTicket", _ => true).SetResult(new ThermalPrintButton.PrintResult(4000, 34));
+        var cut = RenderButton();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("barra inferior"));
+        await cut.InvokeAsync(() => cut.Instance.OnPrinterChanged("YHK-962D"));
+        cut.Find("button").Click();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Impreso: 34 mm"));
+        Json(module.Invocations["printTicket"].Single().Arguments).ShouldContain("\"feedMm\":25");
+        new ThermalPrintButton.PrintSettings().FeedOrDefault.ShouldBe(10);
+        new ThermalPrintButton.PrintSettings { FeedMm = 99 }.FeedOrDefault.ShouldBe(10);
+    }
+
+    private static string Json(object? value) => System.Text.Json.JsonSerializer.Serialize(value,
+        new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
     [Fact] // Encabezado de la página de prueba
     public void Test_page_lines()

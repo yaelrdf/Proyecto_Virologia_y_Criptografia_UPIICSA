@@ -12,6 +12,7 @@ Hotfix de la build «Thermal printer» (solo Windows).
 
 - La impresora se conecta desde el **chip 🖨 de la barra de estado**, en cualquier página y antes de recibir paquetes. Ahí están también **Página de prueba** (ticket corto con nodo, fecha, IP, versión y huella), **Desconectar** y las opciones.
 - La conexión **sigue activa** mientras la pestaña esté abierta. Si la impresora se apaga, se reintenta sola tres veces. Tras recargar, se recupera sin el selector si el navegador lo permite.
+- **Avance final configurable** (10 mm por omisión, de 0 a 40 mm en el panel 🖨) para que el ticket llegue a la cuchilla. Se imprime como filas en blanco, porque algunas YHK ignoran `ESC d`. Aplica también a la página de prueba.
 - En la Bandeja queda solo **«Imprimir ticket»**, habilitado al instante si la impresora ya está conectada. La vista previa no cambia.
 
 ## [1.2.0-thermal] — 2026-12-01

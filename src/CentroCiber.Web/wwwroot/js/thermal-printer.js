@@ -9,6 +9,14 @@ const WIDTH = 384;
 const CHUNK = 182;
 const FLUSH_MS = 1500;
 const MAX_CHARS = 4000;
+const DOTS_PER_MM = 8;
+const DEFAULT_FEED_MM = 10;
+
+/** Avance final en mm (0–40, 10 por omisión) para que el ticket llegue a la cuchilla. */
+export function feedMmOf(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && value !== null && value !== "" ? Math.max(0, Math.min(40, Math.round(n))) : DEFAULT_FEED_MM;
+}
 
 let device = null;
 let characteristic = null;
@@ -262,14 +270,19 @@ export function renderTicket(opts) {
   return canvas;
 }
 
-/** ESC @ + GS v 0 (1 bit, MSB = píxel izquierdo, 1 = negro) + avance mínimo para cortar. */
-export function encodeCanvas(canvas, feedLines) {
+/**
+ * ESC @ + GS v 0 (1 bit, MSB = píxel izquierdo, 1 = negro). El avance final se agrega como filas blancas dentro
+ * del raster (algunas YHK ignoran ESC d), más ESC d 3 y dos LF de respaldo.
+ */
+export function encodeCanvas(canvas, feedMm) {
   const ctx = canvas.getContext("2d");
-  const { width, height } = canvas;
-  const pixels = ctx.getImageData(0, 0, width, height).data;
+  const { width } = canvas;
+  const contentHeight = canvas.height;
+  const height = contentHeight + feedMmOf(feedMm) * DOTS_PER_MM;
+  const pixels = ctx.getImageData(0, 0, width, contentHeight).data;
   const widthBytes = Math.ceil(width / 8);
   const bitmap = new Uint8Array(widthBytes * height);
-  for (let y = 0; y < height; y++) {
+  for (let y = 0; y < contentHeight; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
       const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
@@ -278,12 +291,12 @@ export function encodeCanvas(canvas, feedLines) {
       }
     }
   }
-  const feed = Math.max(0, Math.min(10, feedLines ?? 2));
   const header = [0x1b, 0x40, 0x1d, 0x76, 0x30, 0x00, widthBytes & 0xff, widthBytes >> 8, height & 0xff, height >> 8];
-  const out = new Uint8Array(header.length + bitmap.length + 3);
+  const tail = [0x1b, 0x64, 0x03, 0x0a, 0x0a];
+  const out = new Uint8Array(header.length + bitmap.length + tail.length);
   out.set(header, 0);
   out.set(bitmap, header.length);
-  out.set([0x1b, 0x64, feed], header.length + bitmap.length);
+  out.set(tail, header.length + bitmap.length);
   return out;
 }
 
@@ -326,7 +339,8 @@ export async function printTest(opts) {
 
 async function send(canvas, opts) {
   const ch = await ensureCharacteristic();
-  const job = encodeCanvas(canvas, 2);
+  const feedMm = feedMmOf(opts.feedMm);
+  const job = encodeCanvas(canvas, feedMm);
   const delay = Math.max(20, Math.min(200, Number(opts.chunkDelayMs) || 40));
   for (let i = 0; i < job.length; i += CHUNK) {
     await ch.writeValueWithoutResponse(job.subarray(i, i + CHUNK));
@@ -335,7 +349,7 @@ async function send(canvas, opts) {
     }
   }
   await sleep(FLUSH_MS);
-  return { bytes: job.length, heightMm: Math.round(canvas.height / 8) };
+  return { bytes: job.length, heightMm: Math.round(canvas.height / DOTS_PER_MM) + feedMm };
 }
 
 export function loadSettings() {
