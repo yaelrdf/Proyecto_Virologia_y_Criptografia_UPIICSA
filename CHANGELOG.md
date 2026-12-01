@@ -4,6 +4,17 @@ Todos los cambios relevantes del nodo EQ08 se documentan aquí. El formato sigue
 
 ## [Sin publicar]
 
+## [1.2.0-thermal] — 2026-12-01
+
+Release aislada **«Thermal printer»** (solo Windows), basada en la 1.2.0. No quita ninguna función.
+
+### Agregado
+
+- **Bandeja**: cuando el contenido (legible o descifrado) es **texto**, aparecen los botones auxiliares **«Conectar impresora»** e **«Imprimir ticket»** para una impresora térmica **YHK** de 58 mm por **Web Bluetooth**. La vista previa no cambia.
+- Ticket compacto: `remitente → EQ08 · fecha UTC`, `algoritmo (nombre) · operación · archivo`, una línea y el texto. Sin márgenes, sin líneas en blanco repetidas, recortado a la altura exacta y con avance mínimo.
+- Opciones (en el navegador): pausa entre bloques, tamaño de letra y girar 180°. La bitácora registra `inbox.printed` sin el contenido.
+- Requisitos: Chrome o Edge en `http://localhost:5008` (o HTTPS). Protocolo basado en [joshmcarthur/yhk-mini-printer](https://github.com/joshmcarthur/yhk-mini-printer) (MIT): servicio BLE ISSC, `ESC @` + `GS v 0`, 384 puntos.
+
 ## [1.2.0] — 2026-11-30
 
 ### Modos de seguridad para la demostración con todos los equipos

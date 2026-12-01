@@ -1,4 +1,5 @@
 name: Release
+# Rama release/v1.2-thermal-printer: build aislada «Thermal printer», solo Windows (prerelease).
 
 # Publica una GitHub Release con los binarios autocontenidos.
 # - Al subir un tag vX.Y.Z (git push origin vX.Y.Z), o
@@ -60,36 +61,9 @@ jobs:
           name: centrociber-eq08-win-x64
           path: publish/centrociber-eq08-win-x64
 
-  appimage:
-    name: Linux (AppImage)
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-      - name: Dependencias de appimagetool
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
-      - name: Construir AppImage
-        run: scripts/build-appimage.sh "${TAG}" "${GITHUB_WORKSPACE}/appimage"
-      - name: Probar la AppImage (arranque y /api/status)
-        run: |
-          chmod +x appimage/*.AppImage
-          export HOME="$RUNNER_TEMP/home" CC_PFX_PASSWORD=ci CC_Node__Discovery__Enabled=false
-          ./appimage/*.AppImage --appimage-extract-and-run > "$RUNNER_TEMP/app.log" 2>&1 &
-          for i in $(seq 1 30); do curl -fs http://127.0.0.1:5008/api/status && break; sleep 1; done
-          curl -fs http://127.0.0.1:5008/api/status | grep -q '"nodeId":"EQ08"' || { cat "$RUNNER_TEMP/app.log"; exit 1; }
-          curl -fs -o /dev/null http://127.0.0.1:5008/app.css
-          pkill -f CentroCiber.Web || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: appimage
-          path: appimage/*.AppImage
-
   release:
     name: Crear GitHub Release
-    needs: [windows, appimage]
+    needs: [windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,8 +74,7 @@ jobs:
         run: |
           cd dist
           (cd centrociber-eq08-win-x64 && zip -qr "../centrociber-eq08-win-x64-${TAG}.zip" .)
-          mv appimage/*.AppImage .
-          sha256sum *.zip *.AppImage > SHA256SUMS.txt
+          sha256sum *.zip > SHA256SUMS.txt
           ls -la
       - name: Notas desde el CHANGELOG
         run: |
@@ -112,14 +85,14 @@ jobs:
             on {print}
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then echo "Versión $version del nodo EQ08 (Atalaya)." > notes.md; fi
-          printf '\n\n## Descargas\n\n- **Windows**: `centrociber-eq08-win-x64-%s.zip`. Descomprime y ejecuta `Iniciar-Atalaya.cmd`.\n- **Linux**: `Atalaya-EQ08-%s-x86_64.AppImage`. `chmod +x` y ejecútala; los datos quedan en `~/.local/share/atalaya-eq08`.\n\nAutocontenidos: no requieren .NET instalado. Abre en el firewall TCP 5008/5108 y UDP 5099 (ver el Manual de instalación).\n' "$TAG" "$TAG" >> notes.md
+          printf '\n\n## Descarga (solo Windows)\n\n- **Windows**: `centrociber-eq08-win-x64-%s.zip`. Descomprime y ejecuta `Iniciar-Atalaya.cmd`. Para imprimir, abre la interfaz en Chrome o Edge en `http://localhost:5008`.\n\nAutocontenido: no requiere .NET instalado. Abre en el firewall TCP 5008/5108 y UDP 5099 (ver el Manual de instalación).\n' "$TAG" >> notes.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          name: Atalaya EQ08 ${{ env.TAG }}
+          name: Thermal printer
+          prerelease: true
           body_path: notes.md
           files: |
             dist/*.zip
-            dist/*.AppImage
             dist/SHA256SUMS.txt
